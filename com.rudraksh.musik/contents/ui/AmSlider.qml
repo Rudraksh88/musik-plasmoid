@@ -208,7 +208,6 @@ Item {
         hoverEnabled: true
         enabled: root.interactive
         preventStealing: true
-        cursorShape: Qt.PointingHandCursor
 
         function track(x) {
             root.dragValue = root.clamp(x / Math.max(1, width))

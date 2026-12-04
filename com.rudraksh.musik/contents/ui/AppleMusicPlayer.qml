@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import QtQuick.Effects
 import Qt5Compat.GraphicalEffects
 import org.kde.kirigami as Kirigami
+import org.kde.ksvg as KSvg
 import org.kde.plasma.private.mpris as Mpris
 
 // Apple Music style full player. Replaces the classic full representation
@@ -29,8 +30,10 @@ import org.kde.plasma.private.mpris as Mpris
 // remaining rail, volume icons and the waveform.
 //
 // The item is meant to sit at -10 margins inside the full representation,
-// like the classic column, so the card (x 2, inset 2 px right/bottom) lines up
-// with the visible edge of the Plasma frame.
+// like the classic column, which puts it 0.5 px inside the Plasma frame's
+// outer edge. The card is inset a further `inset` px on every side, so the
+// frame's own border and highlight ring stays visible all the way round, and
+// its corners follow the frame's inner radius.
 Item {
     id: root
 
@@ -41,8 +44,13 @@ Item {
     property bool expanded: true
     // Colour the art fades into (full-art mode).
     property color backdropColor: "#2c2c2e"
+    // Six art colours for the dynamic backdrop (see main.qml getArtPalette).
+    property var artPalette: []
+    // Full-art options: drifting colour blobs instead of a flat colour, and a
+    // fade edge that rises and falls with the music.
+    property bool dynamicBackdrop: true
+    property bool musicWave: true
     property int textSwapDir: 0
-    property int bottomCornerRadius: 13
     property int scrollingSpeed: 3
 
     signal previousRequested()
@@ -50,9 +58,23 @@ Item {
 
     readonly property bool playing: media && media.playbackStatus === Mpris.PlaybackStatus.Playing
 
+    // ---- Frame fit
+    readonly property real inset: 2
+    KSvg.Svg {
+        id: frameSvg
+        imagePath: "dialogs/background"
+    }
+    // The frame's corner element spans its outer radius (14 px in Zephyr);
+    // the card sits inset + 0.5 px inside that edge.
+    readonly property real frameRadius: {
+        const corner = frameSvg.elementSize("topleft")
+        const outer = corner && corner.width > 0 ? corner.width : 14
+        return Math.max(0, outer - (inset + 0.5))
+    }
+
     // ---- Scale: 1 pt of the reference phone in card pixels.
-    readonly property real cardWidth: Math.max(0, width - 4)
-    readonly property real cardHeight: Math.max(0, height - 2)
+    readonly property real cardWidth: Math.max(0, width - 2 * inset)
+    readonly property real cardHeight: Math.max(0, height - 2 * inset)
     readonly property real pt: cardWidth / 430
     readonly property real pad: Math.round(32 * pt)
     readonly property real contentWidth: Math.max(0, cardWidth - 2 * pad)
@@ -83,7 +105,8 @@ Item {
     })
     readonly property font timeFont: Qt.font({
         family: textFamily,
-        pixelSize: Math.max(10, Math.round(12 * pt)),
+        // A touch above the reference's 12 pt, which reads small on a desktop.
+        pixelSize: Math.max(11, Math.round(12 * pt) + 1),
         weight: Font.Medium,
         features: { "tnum": 1 }
     })
@@ -140,7 +163,7 @@ Item {
     readonly property real sliderY: timesBottomY - timesRow.height - timesGap - sliderHeight
     readonly property real headerY: sliderY - gapArtistToProgress(portrait) - headerHeight
 
-    implicitHeight: Math.ceil(minCardHeight) + 2
+    implicitHeight: Math.ceil(minCardHeight) + 2 * inset
 
     // ---- Art geometry
     // Full art: a full square at the top, never cropped. The colour turns
@@ -241,13 +264,11 @@ Item {
                 width: stage.width
                 height: stage.height
                 Rectangle {
-                    x: 2
-                    width: parent.width - 4
-                    height: parent.height - 2
-                    topLeftRadius: 13
-                    topRightRadius: 13
-                    bottomLeftRadius: root.bottomCornerRadius
-                    bottomRightRadius: root.bottomCornerRadius
+                    x: root.inset
+                    y: root.inset
+                    width: root.cardWidth
+                    height: root.cardHeight
+                    radius: root.frameRadius
                     antialiasing: true
                 }
             }
@@ -255,7 +276,8 @@ Item {
 
         Item {
             id: card
-            x: 2
+            x: root.inset
+            y: root.inset
             width: root.cardWidth
             height: root.cardHeight
 
@@ -425,14 +447,15 @@ Item {
                 }
             }
 
-            // Colour fade over the lower art, eased at both ends.
+            // Colour fade over the lower art, eased at both ends. Replaced by
+            // the shader backdrop when either full-art option is on.
             Rectangle {
                 id: colourFade
                 x: 0
                 width: root.cardWidth
                 y: root.fadeStartY
                 height: Math.max(1, root.fadeEndY - root.fadeStartY) + 1
-                opacity: root.fullArt ? 1 : 0
+                opacity: root.fullArt && !root.shaderBackdrop ? 1 : 0
                 visible: opacity > 0
                 Behavior on opacity {
                     NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
@@ -449,7 +472,34 @@ Item {
                     GradientStop { position: 1.000; color: root.tint(1.0) }
                 }
             }
+
+            // Colour field + fade from the shader: drifting art-colour blobs
+            // and/or a music-driven fade edge.
+            AmBackdrop {
+                anchors.fill: parent
+                opacity: root.fullArt && root.shaderBackdrop ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
+                }
+                fadeStart: root.fadeStartY
+                fadeEnd: root.fadeEndY
+                base: root.backdrop
+                deepen: 1 / 1.3
+                paletteColours: root.artPalette
+                dynamicColours: root.dynamicBackdrop
+                animating: root.playing && root.expanded
+                wave: root.musicWave
+                spectrum: spectrum
+            }
         }
+    }
+
+    readonly property bool shaderBackdrop: dynamicBackdrop || musicWave
+
+    AmSpectrum {
+        id: spectrum
+        active: root.fullArt && root.musicWave && root.playing && root.expanded
     }
 
     // ------------------------------------------------------------------
@@ -458,8 +508,8 @@ Item {
     // Title, artist and the waveform
     Item {
         id: header
-        x: 2 + root.pad
-        y: root.headerY
+        x: root.inset + root.pad
+        y: root.inset + root.headerY
         width: root.contentWidth
         height: root.headerHeight
 
@@ -521,8 +571,8 @@ Item {
 
     AmSlider {
         id: progress
-        x: 2 + root.pad
-        y: root.sliderY
+        x: root.inset + root.pad
+        y: root.inset + root.sliderY
         width: root.contentWidth
         height: root.sliderHeight
         thickness: root.railThickness
@@ -540,7 +590,7 @@ Item {
 
     Item {
         id: timesRow
-        x: 2 + root.pad
+        x: root.inset + root.pad
         y: progress.y + root.sliderHeight + root.timesGap
         width: root.contentWidth
         height: Math.max(elapsedLabel.implicitHeight, losslessBadge.height)
@@ -620,8 +670,8 @@ Item {
     // Transport
     Item {
         id: transport
-        x: 2 + root.pad
-        y: root.transportCenterY - height / 2
+        x: root.inset + root.pad
+        y: root.inset + root.transportCenterY - height / 2
         width: root.contentWidth
         height: root.buttonSize
 
@@ -675,8 +725,8 @@ Item {
     // Volume
     RowLayout {
         id: volumeRow
-        x: 2 + root.pad
-        y: root.volumeCenterY - height / 2
+        x: root.inset + root.pad
+        y: root.inset + root.volumeCenterY - height / 2
         width: root.contentWidth
         spacing: Math.round(12 * root.pt)
 

@@ -13,6 +13,8 @@ KCM.SimpleKCM {
     property bool progressBarAccentOnHover: true
     property alias cfg_appleMusicStyle: appleMusicStyle.checked
     property alias cfg_appleMusicFullArt: appleMusicFullArt.checked
+    property alias cfg_appleMusicDynamicBackdrop: appleMusicDynamicBackdrop.checked
+    property alias cfg_appleMusicMusicWave: appleMusicMusicWave.checked
     property alias cfg_panelIcon: panelIcon.value
     property alias cfg_useAlbumCoverAsPanelIcon: useAlbumCoverAsPanelIcon.checked
     property alias cfg_useCustomPanelAppIconSize: useCustomPanelAppIconSize.checked
@@ -163,6 +165,18 @@ KCM.SimpleKCM {
             id: appleMusicFullArt
             text: i18n("Full view album art")
             enabled: appleMusicStyle.checked
+        }
+
+        CheckBox {
+            id: appleMusicDynamicBackdrop
+            text: i18n("Dynamic colour backdrop")
+            enabled: appleMusicStyle.checked && appleMusicFullArt.checked
+        }
+
+        CheckBox {
+            id: appleMusicMusicWave
+            text: i18n("Fade dances to the music")
+            enabled: appleMusicStyle.checked && appleMusicFullArt.checked
         }
 
         Kirigami.Separator {

@@ -87,7 +87,6 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         enabled: root.active
-        cursorShape: Qt.PointingHandCursor
         onClicked: {
             if (root.nudge !== 0)
                 nudgeAnim.restart()

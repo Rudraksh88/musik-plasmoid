@@ -43,6 +43,8 @@ PlasmoidItem {
     // Apple Music full-art backdrop, sampled from the art's bottom band.
     readonly property color defaultArtBackdropColor: "#2c2c2e"
     property color artBackdropColor: defaultArtBackdropColor
+    // Six art colours for the dynamic full-art backdrop (getArtPalette).
+    property var artBackdropPalette: []
     readonly property bool appleMusicStyle: plasmoid.configuration.appleMusicStyle
     property color defaultForegroundColor: Qt.rgba(1, 1, 1, 0.65)
 
@@ -1037,16 +1039,16 @@ PlasmoidItem {
         return enhancedRgb;
     }
 
-    // Apple Music full-art backdrop: the colour the art "ends" on. Averages the
-    // bottom band in linear light, then settles lightness and chroma into a
-    // range that white vibrancy stays legible on.
-    function getArtBackdropColor(imageData, width, height) {
+    // Average colour of a region of the art, in linear light. Fractions of
+    // the image size; returns null when the region is fully transparent.
+    function averageArtRegion(imageData, width, height, x0, x1, y0, y1) {
         const data = imageData.data
-        const startRow = Math.floor(height * 0.82)
         let r = 0, g = 0, b = 0, count = 0
+        const xs = Math.floor(width * x0), xe = Math.ceil(width * x1)
+        const ys = Math.floor(height * y0), ye = Math.ceil(height * y1)
 
-        for (let y = startRow; y < height; y += 2) {
-            for (let x = 0; x < width; x += 2) {
+        for (let y = ys; y < ye; y += 2) {
+            for (let x = xs; x < xe; x += 2) {
                 const i = (y * width + x) * 4
                 if (data[i + 3] < 125) continue
                 r += linearize(data[i] / 255)
@@ -1055,19 +1057,44 @@ PlasmoidItem {
                 count++
             }
         }
-        if (count === 0) return null
+        return count === 0 ? null : [r / count, g / count, b / count]
+    }
 
+    // Settle a linear-light colour into a lightness/chroma range that white
+    // vibrancy stays legible on.
+    function settleBackdropColor(linear, minL, maxL, maxC) {
         const oklch = rgbToOKLCH(
-            delinearize(r / count) * 255,
-            delinearize(g / count) * 255,
-            delinearize(b / count) * 255
+            delinearize(linear[0]) * 255,
+            delinearize(linear[1]) * 255,
+            delinearize(linear[2]) * 255
         )
-        const rgb = oklchToRGB(
-            Math.max(0.26, Math.min(0.44, oklch.l)),
-            Math.min(0.13, oklch.c),
-            oklch.h
-        )
+        const rgb = oklchToRGB(Math.max(minL, Math.min(maxL, oklch.l)), Math.min(maxC, oklch.c), oklch.h)
         return Qt.rgba(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1.0)
+    }
+
+    // Apple Music full-art backdrop: the colour the art "ends" on, from its
+    // bottom band.
+    function getArtBackdropColor(imageData, width, height) {
+        const linear = averageArtRegion(imageData, width, height, 0, 1, 0.82, 1)
+        return linear ? settleBackdropColor(linear, 0.26, 0.44, 0.13) : null
+    }
+
+    // Dynamic backdrop palette: left / centre / right of the art's bottom
+    // band (the blobs right under the art, so they continue it), then of its
+    // middle band (deeper blobs, for variety). Missing regions fall back to
+    // the flat backdrop colour.
+    function getArtPalette(imageData, width, height, fallback) {
+        const bands = [[0.78, 1.0], [0.42, 0.72]]
+        const columns = [[0, 0.36], [0.32, 0.68], [0.64, 1.0]]
+        const palette = []
+        for (const band of bands) {
+            for (const column of columns) {
+                const linear = averageArtRegion(imageData, width, height,
+                                                column[0], column[1], band[0], band[1])
+                palette.push(linear ? settleBackdropColor(linear, 0.24, 0.48, 0.15) : fallback)
+            }
+        }
+        return palette
     }
 
     // Check if image is predominantly gray
@@ -1160,6 +1187,8 @@ PlasmoidItem {
 
                 widget.artBackdropColor = getArtBackdropColor(imageData, width, height)
                                           || widget.defaultArtBackdropColor;
+                widget.artBackdropPalette = getArtPalette(imageData, width, height,
+                                                          widget.artBackdropColor);
 
                 // Debug print the dominant color
                 console.log("Dominant color:");
@@ -1224,8 +1253,10 @@ PlasmoidItem {
                 fullArt: plasmoid.configuration.appleMusicFullArt
                 expanded: widget.expanded
                 backdropColor: widget.artBackdropColor
+                artPalette: widget.artBackdropPalette
+                dynamicBackdrop: plasmoid.configuration.appleMusicDynamicBackdrop
+                musicWave: plasmoid.configuration.appleMusicMusicWave
                 textSwapDir: widget.textSwapDir
-                bottomCornerRadius: plasmoid.configuration.bottomCornerRadius
                 scrollingSpeed: plasmoid.configuration.textScrollingSpeed
                 onPreviousRequested: {
                     widget.textSwapDir = -1  // glide right

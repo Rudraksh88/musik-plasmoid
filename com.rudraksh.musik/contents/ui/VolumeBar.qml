@@ -25,7 +25,6 @@ Item {
         Rectangle {
             MouseArea {
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
                 onClicked: ({x}) => {
                     container.changeVolume(x/parent.width)
                 }
