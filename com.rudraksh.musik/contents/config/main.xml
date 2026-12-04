@@ -3,6 +3,13 @@
     <kcfgfile name=""/>
 
     <group name="General">
+        <!-- Full player style: Apple Music look replaces the classic player -->
+        <entry name="appleMusicStyle" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="appleMusicFullArt" type="Bool"> <!-- art bleeds to the edges, colour fades over it -->
+            <default>false</default>
+        </entry>
         <entry name="accentedSongName" type="Bool">
             <default>false</default>
         </entry>

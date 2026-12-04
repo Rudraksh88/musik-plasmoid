@@ -1,0 +1,736 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Effects
+import Qt5Compat.GraphicalEffects
+import org.kde.kirigami as Kirigami
+import org.kde.plasma.private.mpris as Mpris
+
+// Apple Music style full player. Replaces the classic full representation
+// wholesale while `appleMusicStyle` is on.
+//
+// Two looks share one layout:
+//   regular  - inset rounded album art on the Plasma glass, left-aligned text
+//   fullArt  - art bleeds to the frame edges; a colour sampled from the art's
+//              bottom band fades up over it (with a progressive blur) and
+//              fills the rest of the popup.
+//
+// Proportions are measured off Apple Music's iPhone Now Playing screen in
+// points (a 430 pt wide phone) and scaled by `pt`. The control cluster, title
+// down to volume, is anchored to the bottom edge. Resizing the popup taller
+// opens the cluster's gaps toward the phone's spacing; everything beyond that
+// goes to the art region. In full-art mode the art itself is never cropped or
+// clipped: below its edge it continues as a mirrored copy that is only ever
+// seen blurred (like iOS's background extension effect), so the title still
+// sits over a fading continuation of the art, like the portrait shots.
+//
+// Every foreground element is vibrant (AmVibrant for shapes and icons,
+// AmLabel / ScrollingText for text): primary for the title, filled track
+// segments and transport glyphs; secondary for the artist, times, the dimmed
+// remaining rail, volume icons and the waveform.
+//
+// The item is meant to sit at -10 margins inside the full representation,
+// like the classic column, so the card (x 2, inset 2 px right/bottom) lines up
+// with the visible edge of the Plasma frame.
+Item {
+    id: root
+
+    // Player.qml instance.
+    property var media
+    property bool fullArt: false
+    // Whether the popup is open; pauses polling and animation when closed.
+    property bool expanded: true
+    // Colour the art fades into (full-art mode).
+    property color backdropColor: "#2c2c2e"
+    property int textSwapDir: 0
+    property int bottomCornerRadius: 13
+    property int scrollingSpeed: 3
+
+    signal previousRequested()
+    signal nextRequested()
+
+    readonly property bool playing: media && media.playbackStatus === Mpris.PlaybackStatus.Playing
+
+    // ---- Scale: 1 pt of the reference phone in card pixels.
+    readonly property real cardWidth: Math.max(0, width - 4)
+    readonly property real cardHeight: Math.max(0, height - 2)
+    readonly property real pt: cardWidth / 430
+    readonly property real pad: Math.round(32 * pt)
+    readonly property real contentWidth: Math.max(0, cardWidth - 2 * pad)
+
+    // ---- Typography: SF Pro when installed, then Inter Variable, then the system font.
+    readonly property var installedFamilies: Qt.fontFamilies()
+    function pickFamily(candidates) {
+        for (const family of candidates) {
+            if (installedFamilies.indexOf(family) >= 0)
+                return family
+        }
+        return Kirigami.Theme.defaultFont.family
+    }
+    readonly property string textFamily: pickFamily(["SF Pro Text", "SF Pro", "Inter Variable"])
+    readonly property string displayFamily: pickFamily(["SF Pro Display", "SF Pro", "Inter Variable"])
+
+    // Reference: title SF Pro Display Semibold ~21 pt, artist Display Regular
+    // 20 pt, both at default tracking; times SF Pro Text Medium 12 pt.
+    readonly property font titleFont: Qt.font({
+        family: displayFamily,
+        pixelSize: Math.max(8, Math.round(21 * pt)),
+        weight: Font.DemiBold
+    })
+    readonly property font artistFont: Qt.font({
+        family: displayFamily,
+        pixelSize: Math.max(8, Math.round(20 * pt)),
+        weight: Font.Normal
+    })
+    readonly property font timeFont: Qt.font({
+        family: textFamily,
+        pixelSize: Math.max(10, Math.round(12 * pt)),
+        weight: Font.Medium,
+        features: { "tnum": 1 }
+    })
+    readonly property font badgeFont: Qt.font({
+        family: textFamily,
+        pixelSize: Math.max(9, Math.round(11 * pt)),
+        weight: Font.DemiBold
+    })
+
+    // ---- Element sizes
+    readonly property real railThickness: 6.5 * pt
+    readonly property real railActiveThickness: 10.5 * pt
+    readonly property real railStretch: Math.round(9 * pt)
+    readonly property real sliderHeight: Math.round(26 * pt)
+    // Glyph boxes sized so the drawn glyphs match the reference: pause 39 pt
+    // tall (play 34 pt), skip 39 x 22 pt.
+    readonly property real playIconHeight: Math.round(43.7 * pt)
+    readonly property real skipIconHeight: Math.round(23 * pt)
+    readonly property real buttonSize: Math.round(playIconHeight * 1.6)
+    readonly property real timesGap: Math.round(2 * pt)
+
+    // ---- Vertical layout (card coordinates), bottom up
+    readonly property real phoneHeight: cardWidth * 932 / 430
+    readonly property real artTitleGap: Math.round(24 * pt)
+    // Space above the title at the minimum height: full art keeps the title
+    // over the lower quarter of the square art.
+    readonly property real minArtRegion: fullArt ? Math.round(cardWidth * 0.76)
+                                                 : pad + contentWidth + artTitleGap
+    readonly property real headerHeight: titleSwap.height + artistSwap.height
+
+    function lerp(a, b, t) {
+        return a + (b - a) * t
+    }
+    // Compact value -> the phone's, in pt.
+    function gapArtistToProgress(t) { return lerp(8, 30, t) * pt }
+    function gapTimesToTransport(t) { return lerp(54, 78, t) * pt }   // to the transport centre
+    function gapTransportToVolume(t) { return lerp(80, 108, t) * pt }  // centre to centre
+    // The phone's 112 pt here also holds its bottom icon row, which this
+    // player doesn't have, so the volume row sits closer to the edge.
+    function gapVolumeToBottom(t) { return lerp(36, 46, t) * pt }     // volume centre to edge
+    function clusterHeight(t) {
+        return headerHeight + gapArtistToProgress(t) + sliderHeight + timesGap + timesRow.height
+               + gapTimesToTransport(t) + gapTransportToVolume(t) + gapVolumeToBottom(t)
+    }
+
+    readonly property real minCardHeight: minArtRegion + clusterHeight(0)
+    // 0 at the minimum height, 1 once the popup reaches a phone's aspect.
+    readonly property real portrait: Math.max(0, Math.min(1,
+        (cardHeight - minCardHeight) / Math.max(1, phoneHeight - minCardHeight)))
+
+    readonly property real volumeCenterY: cardHeight - gapVolumeToBottom(portrait)
+    readonly property real transportCenterY: volumeCenterY - gapTransportToVolume(portrait)
+    readonly property real timesBottomY: transportCenterY - gapTimesToTransport(portrait)
+    readonly property real sliderY: timesBottomY - timesRow.height - timesGap - sliderHeight
+    readonly property real headerY: sliderY - gapArtistToProgress(portrait) - headerHeight
+
+    implicitHeight: Math.ceil(minCardHeight) + 2
+
+    // ---- Art geometry
+    // Full art: a full square at the top, never cropped. The colour turns
+    // opaque just above the progress bar, but never above the art's own
+    // bottom edge, so the whole art is always drawn.
+    readonly property real fadeEndY: Math.round(Math.max(cardWidth,
+        sliderY + (sliderHeight - railActiveThickness) / 2))
+    // The fade starts a little above the title, and no lower than the art's
+    // last quarter, however tall the popup gets.
+    readonly property real fadeStartY: Math.max(0, Math.min(headerY - cardWidth * 0.28, cardWidth * 0.75))
+    // Progressive blur: starts above the colour and is at full strength by the
+    // art's bottom edge, so that edge and the mirrored extension below it are
+    // only ever seen blurred.
+    readonly property real blurFromY: Math.max(0, Math.min(fadeStartY - cardWidth * 0.08, cardWidth * 0.62))
+    readonly property real blurToY: Math.min(cardWidth, Math.max(blurFromY + cardWidth * 0.2,
+        fadeStartY + (fadeEndY - fadeStartY) * 0.6))
+    // Mirrored continuation below the art: down to the opaque colour, plus a
+    // margin so the blur never samples past its end.
+    readonly property real extensionHeight: fullArt ? Math.max(0, fadeEndY - cardWidth) + 64 : 0
+    readonly property real artSize: fullArt ? cardWidth : contentWidth
+    readonly property real artX: fullArt ? 0 : pad
+    // Regular: extra height centres the art in the space above the title.
+    readonly property real artY: fullArt ? 0
+                                         : pad + Math.max(0, headerY - artTitleGap - pad - contentWidth) * 0.5
+    readonly property real artRadius: fullArt ? 0 : Math.round(artSize * 0.032)
+
+    // Geometry animates only while switching looks, not while the popup is
+    // being resized.
+    property bool morphing: false
+    onFullArtChanged: {
+        morphing = true
+        morphTimer.restart()
+    }
+    Timer {
+        id: morphTimer
+        interval: 700
+        onTriggered: root.morphing = false
+    }
+
+    property color backdrop: backdropColor
+    Behavior on backdrop {
+        ColorAnimation { duration: 700; easing.type: Easing.OutCubic }
+    }
+    readonly property color backdropDeep: Qt.darker(backdrop, 1.3)
+
+    function tint(alpha) {
+        return Qt.rgba(backdrop.r, backdrop.g, backdrop.b, alpha)
+    }
+    function mix(a, b, t) {
+        return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t,
+                       a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t)
+    }
+    // Sine ease-in-out: zero slope at both ends, so a gradient built on it has
+    // no visible start or end line.
+    function ease(t) {
+        return 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, t)))
+    }
+
+    property real animatedArtRadius: artRadius
+    Behavior on animatedArtRadius {
+        enabled: root.morphing
+        NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+    }
+
+    function formatTime(microseconds) {
+        const total = Math.max(0, Math.floor(microseconds / 1000000))
+        const hours = Math.floor(total / 3600)
+        const minutes = Math.floor((total % 3600) / 60)
+        const seconds = total % 60
+        const ss = seconds < 10 ? "0" + seconds : String(seconds)
+        if (hours > 0)
+            return hours + ":" + (minutes < 10 ? "0" + minutes : minutes) + ":" + ss
+        return minutes + ":" + ss
+    }
+
+    readonly property real songLength: media ? media.songLength : 0
+    readonly property real shownPosition: progress.showingDrag ? progress.dragValue * songLength
+                                                               : (media ? media.songPosition : 0)
+
+    Timer {
+        interval: 200
+        repeat: true
+        running: root.playing && root.expanded && !progress.pressed
+        onTriggered: root.media.updatePosition()
+    }
+    onExpandedChanged: if (expanded && media) media.updatePosition()
+
+    // ------------------------------------------------------------------
+    // Stage: backdrop, art, progressive blur and colour fade. Clipped to the
+    // frame shape only in full-art mode, where it touches the edges.
+    Item {
+        id: stage
+        anchors.fill: parent
+
+        layer.enabled: root.fullArt || root.morphing
+        layer.effect: OpacityMask {
+            maskSource: Item {
+                width: stage.width
+                height: stage.height
+                Rectangle {
+                    x: 2
+                    width: parent.width - 4
+                    height: parent.height - 2
+                    topLeftRadius: 13
+                    topRightRadius: 13
+                    bottomLeftRadius: root.bottomCornerRadius
+                    bottomRightRadius: root.bottomCornerRadius
+                    antialiasing: true
+                }
+            }
+        }
+
+        Item {
+            id: card
+            x: 2
+            width: root.cardWidth
+            height: root.cardHeight
+
+            // Flat colour where the art has faded out, deepening gently toward
+            // the bottom (eased from zero slope so it adds no line of its own).
+            Rectangle {
+                id: backdropFill
+                anchors.fill: parent
+                opacity: root.fullArt ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
+                }
+
+                readonly property real deepenFrom: Math.min(0.98, root.fadeEndY / Math.max(1, height))
+                function stopAt(k) {
+                    return deepenFrom + (1 - deepenFrom) * k
+                }
+
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: root.backdrop }
+                    GradientStop { position: backdropFill.stopAt(0.00); color: root.backdrop }
+                    GradientStop { position: backdropFill.stopAt(0.25); color: root.mix(root.backdrop, root.backdropDeep, root.ease(0.25)) }
+                    GradientStop { position: backdropFill.stopAt(0.50); color: root.mix(root.backdrop, root.backdropDeep, root.ease(0.50)) }
+                    GradientStop { position: backdropFill.stopAt(0.75); color: root.mix(root.backdrop, root.backdropDeep, root.ease(0.75)) }
+                    GradientStop { position: 1.0; color: root.backdropDeep }
+                }
+            }
+
+            // Full art is clipped where the colour turns opaque.
+            Item {
+                id: artViewport
+                width: root.cardWidth
+                height: root.fullArt ? root.fadeEndY : root.cardHeight
+                clip: root.fullArt
+
+                Item {
+                    id: artFrame
+                    x: root.artX
+                    y: root.artY
+                    width: root.artSize
+                    height: root.artSize
+
+                    Behavior on x {
+                        enabled: root.morphing
+                        NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+                    }
+                    Behavior on y {
+                        enabled: root.morphing
+                        NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+                    }
+                    Behavior on width {
+                        enabled: root.morphing
+                        NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+                    }
+                    Behavior on height {
+                        enabled: root.morphing
+                        NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+                    }
+
+                    // Soft lift under the inset art.
+                    layer.enabled: !root.fullArt && !root.morphing
+                    layer.effect: MultiEffect {
+                        shadowEnabled: true
+                        shadowColor: Qt.rgba(0, 0, 0, 0.3)
+                        shadowBlur: 0.9
+                        shadowVerticalOffset: 6
+                        blurMax: 32
+                        autoPaddingEnabled: true
+                    }
+
+                    AlbumArt {
+                        id: art
+                        anchors.fill: parent
+                        clip: true
+                        source: (root.media && root.media.artUrl) || Qt.resolvedUrl("assets/default_album_art.svg")
+                        fallback: Qt.resolvedUrl("assets/default_album_art.svg")
+                        radius: root.animatedArtRadius
+                        fillMode: root.fullArt ? Image.PreserveAspectCrop : Image.PreserveAspectFit
+                        // Full bleed settles in from slightly larger, so the swap
+                        // never exposes the edges.
+                        swapScaleFrom: root.fullArt ? 1.04 : 0.94
+                    }
+                }
+
+                // Background extension: the art continues below its bottom
+                // edge as a vertically mirrored copy (stretched if the gap is
+                // taller than the art). It feeds only the blur below and is
+                // never drawn sharp.
+                Item {
+                    id: extendedArt
+                    width: root.artSize
+                    height: root.artSize + root.extensionHeight
+                    clip: true
+
+                    ShaderEffectSource {
+                        width: root.artSize
+                        height: root.artSize
+                        sourceItem: root.fullArt || root.morphing ? art : null
+                    }
+
+                    ShaderEffectSource {
+                        id: mirroredArt
+                        y: root.artSize
+                        width: root.artSize
+                        height: Math.max(root.artSize, root.extensionHeight)
+                        sourceItem: root.fullArt || root.morphing ? art : null
+                        // Flip in place: the copy's top row is the art's bottom row.
+                        transform: Scale { origin.y: mirroredArt.height / 2; yScale: -1 }
+                    }
+                }
+
+                ShaderEffectSource {
+                    id: extendedTexture
+                    sourceItem: root.fullArt || root.morphing ? extendedArt : null
+                    hideSource: true
+                    visible: false
+                }
+
+                // Progressive blur over art + extension, revealed toward the
+                // bottom so detail melts away before the colour takes over.
+                Item {
+                    id: blurBand
+                    width: extendedArt.width
+                    height: extendedArt.height
+                    opacity: root.fullArt ? 1 : 0
+                    visible: opacity > 0
+                    Behavior on opacity {
+                        NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
+                    }
+
+                    function stopAt(k) {
+                        const h = Math.max(1, height)
+                        const from = Math.min(0.98, root.blurFromY / h)
+                        const to = Math.max(from + 0.01, Math.min(0.99, root.blurToY / h))
+                        return from + (to - from) * k
+                    }
+
+                    layer.enabled: visible
+                    layer.effect: OpacityMask {
+                        maskSource: Rectangle {
+                            width: blurBand.width
+                            height: blurBand.height
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: "transparent" }
+                                GradientStop { position: blurBand.stopAt(0.00); color: "transparent" }
+                                GradientStop { position: blurBand.stopAt(0.25); color: Qt.rgba(0, 0, 0, root.ease(0.25)) }
+                                GradientStop { position: blurBand.stopAt(0.50); color: Qt.rgba(0, 0, 0, root.ease(0.50)) }
+                                GradientStop { position: blurBand.stopAt(0.75); color: Qt.rgba(0, 0, 0, root.ease(0.75)) }
+                                GradientStop { position: blurBand.stopAt(1.00); color: "black" }
+                                GradientStop { position: 1.0; color: "black" }
+                            }
+                        }
+                    }
+
+                    MultiEffect {
+                        anchors.fill: parent
+                        source: extendedTexture
+                        autoPaddingEnabled: false
+                        blurEnabled: true
+                        blurMax: 64
+                        blur: 1.0
+                        // Wider spread keeps the mirror's reflected shapes from reading
+                        // as a pattern on high-contrast art.
+                        blurMultiplier: 2.0
+                    }
+                }
+            }
+
+            // Colour fade over the lower art, eased at both ends.
+            Rectangle {
+                id: colourFade
+                x: 0
+                width: root.cardWidth
+                y: root.fadeStartY
+                height: Math.max(1, root.fadeEndY - root.fadeStartY) + 1
+                opacity: root.fullArt ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity {
+                    NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
+                }
+                gradient: Gradient {
+                    GradientStop { position: 0.000; color: root.tint(root.ease(0.000)) }
+                    GradientStop { position: 0.125; color: root.tint(root.ease(0.125)) }
+                    GradientStop { position: 0.250; color: root.tint(root.ease(0.250)) }
+                    GradientStop { position: 0.375; color: root.tint(root.ease(0.375)) }
+                    GradientStop { position: 0.500; color: root.tint(root.ease(0.500)) }
+                    GradientStop { position: 0.625; color: root.tint(root.ease(0.625)) }
+                    GradientStop { position: 0.750; color: root.tint(root.ease(0.750)) }
+                    GradientStop { position: 0.875; color: root.tint(root.ease(0.875)) }
+                    GradientStop { position: 1.000; color: root.tint(1.0) }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Foreground, positioned bottom up (see the vertical layout above).
+
+    // Title, artist and the waveform
+    Item {
+        id: header
+        x: 2 + root.pad
+        y: root.headerY
+        width: root.contentWidth
+        height: root.headerHeight
+
+        Behavior on y {
+            enabled: root.morphing
+            NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+        }
+
+        readonly property real textWidth: Math.max(0, width - wave.width - Math.round(14 * root.pt))
+
+        SongSwapText {
+            id: titleSwap
+            blockWidth: header.textWidth
+            centerContent: false
+            dir: root.textSwapDir
+            trigger: root.media ? root.media.title : ""
+
+            ScrollingText {
+                id: titleText
+                vibrancy: "primary"
+                fullRepresentation: true
+                font: root.titleFont
+                speed: root.scrollingSpeed
+                maxWidth: header.textWidth
+                text: root.media ? root.media.title : ""
+            }
+        }
+
+        SongSwapText {
+            id: artistSwap
+            y: titleSwap.height
+            blockWidth: header.textWidth
+            centerContent: false
+            dir: root.textSwapDir
+            trigger: root.media ? root.media.artists : ""
+
+            ScrollingText {
+                id: artistText
+                vibrancy: "secondary"
+                fullRepresentation: true
+                font: root.artistFont
+                speed: root.scrollingSpeed
+                maxWidth: header.textWidth
+                text: root.media ? root.media.artists : ""
+            }
+        }
+
+        AmWaveIndicator {
+            id: wave
+            anchors.right: parent.right
+            y: Math.round((titleSwap.height - height) / 2)
+            playing: root.playing
+            running: root.expanded
+            barWidth: 3 * root.pt
+            gap: 2.8 * root.pt
+            maxHeight: Math.round(16 * root.pt)
+        }
+    }
+
+    AmSlider {
+        id: progress
+        x: 2 + root.pad
+        y: root.sliderY
+        width: root.contentWidth
+        height: root.sliderHeight
+        thickness: root.railThickness
+        activeThickness: root.railActiveThickness
+        stretchDistance: root.railStretch
+        interactive: root.media ? root.media.canSeek : false
+        value: root.songLength > 0 ? root.media.songPosition / root.songLength : 0
+        onCommitted: (value) => root.media.setPosition(value * root.songLength)
+
+        Behavior on y {
+            enabled: root.morphing
+            NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+        }
+    }
+
+    Item {
+        id: timesRow
+        x: 2 + root.pad
+        y: progress.y + root.sliderHeight + root.timesGap
+        width: root.contentWidth
+        height: Math.max(elapsedLabel.implicitHeight, losslessBadge.height)
+
+        AmLabel {
+            id: elapsedLabel
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            font: root.timeFont
+            text: root.formatTime(root.shownPosition)
+        }
+
+        Item {
+            id: losslessBadge
+            anchors.centerIn: parent
+            visible: root.media ? root.media.lossless : false
+            width: badgeRow.implicitWidth + Math.round(14 * root.pt)
+            height: Math.round(20 * root.pt)
+
+            AmVibrant {
+                id: badgeFill
+                anchors.fill: parent
+                level: "secondary"
+                emphasis: 0.3
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Math.round(6 * root.pt)
+                    color: badgeFill.ink
+                }
+            }
+
+            Row {
+                id: badgeRow
+                anchors.centerIn: parent
+                spacing: Math.round(4 * root.pt)
+
+                AmVibrant {
+                    id: badgeGlyph
+                    anchors.verticalCenter: parent.verticalCenter
+                    level: "secondary"
+                    height: Math.round(10 * root.pt)
+                    width: Math.round(height * 108 / 64.8)
+
+                    Image {
+                        anchors.fill: parent
+                        source: Qt.resolvedUrl("assets/am_lossless_glyph.svg")
+                        sourceSize: Qt.size(Math.ceil(width * badgeGlyph.supersample),
+                                            Math.ceil(height * badgeGlyph.supersample))
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        mipmap: true
+                        opacity: badgeGlyph.inkOpacity
+                    }
+                }
+
+                AmLabel {
+                    anchors.verticalCenter: parent.verticalCenter
+                    font: root.badgeFont
+                    text: i18n("Lossless")
+                }
+            }
+        }
+
+        AmLabel {
+            id: remainingLabel
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            font: root.timeFont
+            // U+2212 minus, as Apple sets it.
+            text: "−" + root.formatTime(
+                      Math.floor(root.songLength / 1000000) * 1000000
+                      - Math.floor(root.shownPosition / 1000000) * 1000000)
+        }
+    }
+
+    // Transport
+    Item {
+        id: transport
+        x: 2 + root.pad
+        y: root.transportCenterY - height / 2
+        width: root.contentWidth
+        height: root.buttonSize
+
+        Behavior on y {
+            enabled: root.morphing
+            NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+        }
+
+        // Reference: skip buttons centred at +-29% of the content width.
+        readonly property real sideOffset: Math.round(width * 0.293)
+
+        AmButton {
+            anchors.centerIn: parent
+            anchors.horizontalCenterOffset: -transport.sideOffset
+            width: root.buttonSize
+            height: root.buttonSize
+            source: Qt.resolvedUrl("assets/am_backward.svg")
+            iconHeight: root.skipIconHeight
+            iconWidth: Math.round(iconHeight * 62 / 36)
+            active: root.media ? root.media.canGoPrevious : false
+            nudge: -5 * root.pt
+            onClicked: root.previousRequested()
+        }
+
+        AmButton {
+            anchors.centerIn: parent
+            width: root.buttonSize
+            height: root.buttonSize
+            source: root.playing ? Qt.resolvedUrl("assets/am_pause.svg")
+                                 : Qt.resolvedUrl("assets/am_play.svg")
+            iconHeight: root.playIconHeight
+            iconWidth: Math.round(iconHeight * 36 / 40)
+            active: root.media ? (root.playing ? root.media.canPause : root.media.canPlay) : false
+            onClicked: root.media.playPause()
+        }
+
+        AmButton {
+            anchors.centerIn: parent
+            anchors.horizontalCenterOffset: transport.sideOffset
+            width: root.buttonSize
+            height: root.buttonSize
+            source: Qt.resolvedUrl("assets/am_forward.svg")
+            iconHeight: root.skipIconHeight
+            iconWidth: Math.round(iconHeight * 62 / 36)
+            active: root.media ? root.media.canGoNext : false
+            nudge: 5 * root.pt
+            onClicked: root.nextRequested()
+        }
+    }
+
+    // Volume
+    RowLayout {
+        id: volumeRow
+        x: 2 + root.pad
+        y: root.volumeCenterY - height / 2
+        width: root.contentWidth
+        spacing: Math.round(12 * root.pt)
+
+        Behavior on y {
+            enabled: root.morphing
+            NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
+        }
+
+        function setVolume(value) {
+            root.media.setVolume(Math.max(0, Math.min(1, value)))
+        }
+
+        // Step buttons bounce the rail when the step is blocked by a limit.
+        function step(delta) {
+            const current = root.media ? root.media.volume : 0
+            if (delta > 0 && current >= 0.999)
+                volumeSlider.bounce(1)
+            else if (delta < 0 && current <= 0.001)
+                volumeSlider.bounce(-1)
+            else
+                setVolume(current + delta)
+        }
+
+        AmButton {
+            Layout.preferredWidth: iconWidth + Math.round(4 * root.pt)
+            Layout.preferredHeight: root.sliderHeight
+            level: "secondary"
+            source: Qt.resolvedUrl("assets/am_speaker.svg")
+            iconHeight: Math.round(20 * root.pt)
+            iconWidth: iconHeight
+            onClicked: volumeRow.step(-0.1)
+        }
+
+        AmSlider {
+            id: volumeSlider
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.sliderHeight
+            thickness: root.railThickness
+            activeThickness: root.railActiveThickness
+            stretchDistance: root.railStretch
+            value: root.media ? root.media.volume : 0
+            onMoved: (value) => volumeRow.setVolume(value)
+            onCommitted: (value) => volumeRow.setVolume(value)
+            onWheelStep: (steps) => volumeRow.setVolume(root.media.volume + steps * 0.05)
+        }
+
+        AmButton {
+            Layout.preferredWidth: iconWidth + Math.round(4 * root.pt)
+            Layout.preferredHeight: root.sliderHeight
+            level: "secondary"
+            source: Qt.resolvedUrl("assets/am_speaker_wave.svg")
+            iconHeight: Math.round(20 * root.pt)
+            iconWidth: iconHeight
+            onClicked: volumeRow.step(0.1)
+        }
+    }
+}

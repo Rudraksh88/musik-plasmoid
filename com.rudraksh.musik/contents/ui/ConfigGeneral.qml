@@ -11,6 +11,8 @@ KCM.SimpleKCM {
 
     property bool useCustomColor: false
     property bool progressBarAccentOnHover: true
+    property alias cfg_appleMusicStyle: appleMusicStyle.checked
+    property alias cfg_appleMusicFullArt: appleMusicFullArt.checked
     property alias cfg_panelIcon: panelIcon.value
     property alias cfg_useAlbumCoverAsPanelIcon: useAlbumCoverAsPanelIcon.checked
     property alias cfg_useCustomPanelAppIconSize: useCustomPanelAppIconSize.checked
@@ -146,6 +148,23 @@ KCM.SimpleKCM {
     }
 
     Kirigami.FormLayout {
+        Kirigami.Separator {
+            Kirigami.FormData.isSection: true
+            Kirigami.FormData.label: "Player style"
+        }
+
+        CheckBox {
+            id: appleMusicStyle
+            Kirigami.FormData.label: i18n("Full player:")
+            text: i18n("Apple Music style")
+        }
+
+        CheckBox {
+            id: appleMusicFullArt
+            text: i18n("Full view album art")
+            enabled: appleMusicStyle.checked
+        }
+
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
             Kirigami.FormData.label: "Panel icon"

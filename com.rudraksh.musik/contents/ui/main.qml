@@ -40,6 +40,10 @@ PlasmoidItem {
     // property color dominantColor: "#A8FFFFFF"  // Default color
     property color dominantColor: plasmoid.configuration.useCustomColor ? plasmoid.configuration.accentColor : "#A8FFFFFF"
     property color defaultActiveColor: "white"
+    // Apple Music full-art backdrop, sampled from the art's bottom band.
+    readonly property color defaultArtBackdropColor: "#2c2c2e"
+    property color artBackdropColor: defaultArtBackdropColor
+    readonly property bool appleMusicStyle: plasmoid.configuration.appleMusicStyle
     property color defaultForegroundColor: Qt.rgba(1, 1, 1, 0.65)
 
     // Direction for the full-player song-change text reveal:
@@ -1033,6 +1037,39 @@ PlasmoidItem {
         return enhancedRgb;
     }
 
+    // Apple Music full-art backdrop: the colour the art "ends" on. Averages the
+    // bottom band in linear light, then settles lightness and chroma into a
+    // range that white vibrancy stays legible on.
+    function getArtBackdropColor(imageData, width, height) {
+        const data = imageData.data
+        const startRow = Math.floor(height * 0.82)
+        let r = 0, g = 0, b = 0, count = 0
+
+        for (let y = startRow; y < height; y += 2) {
+            for (let x = 0; x < width; x += 2) {
+                const i = (y * width + x) * 4
+                if (data[i + 3] < 125) continue
+                r += linearize(data[i] / 255)
+                g += linearize(data[i + 1] / 255)
+                b += linearize(data[i + 2] / 255)
+                count++
+            }
+        }
+        if (count === 0) return null
+
+        const oklch = rgbToOKLCH(
+            delinearize(r / count) * 255,
+            delinearize(g / count) * 255,
+            delinearize(b / count) * 255
+        )
+        const rgb = oklchToRGB(
+            Math.max(0.26, Math.min(0.44, oklch.l)),
+            Math.min(0.13, oklch.c),
+            oklch.h
+        )
+        return Qt.rgba(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1.0)
+    }
+
     // Check if image is predominantly gray
     function isImageMostlyGray(imageData) {
         const data = imageData.data;
@@ -1086,6 +1123,11 @@ PlasmoidItem {
 
                     // Return to default color
                     widget.dominantColor = plasmoid.configuration.useCustomColor ? plasmoid.configuration.accentColor : Qt.rgba(1, 1, 1, 0.45);
+                    // Keep the backdrop through Loading so it glides to the
+                    // next art's colour instead of flashing the default.
+                    if (status === Image.Error) {
+                        widget.artBackdropColor = widget.defaultArtBackdropColor;
+                    }
                 }
             }
         }
@@ -1116,6 +1158,9 @@ PlasmoidItem {
                     1.0
                 );
 
+                widget.artBackdropColor = getArtBackdropColor(imageData, width, height)
+                                          || widget.defaultArtBackdropColor;
+
                 // Debug print the dominant color
                 console.log("Dominant color:");
                 prettyPrintColor(dominantRgb);
@@ -1130,11 +1175,14 @@ PlasmoidItem {
 
     fullRepresentation: Item {
         id: fullRep
-        Layout.preferredWidth: Math.max(330, imageContainer.width + 10)  // Minimum width of 300
-        Layout.preferredHeight: Math.max(330, imageContainer.height + 10)  // Minimum height of 300
-        Layout.minimumWidth: 330
+        // Apple Music style: opens hugging its content; the popup can then be
+        // resized taller (phone-like). The art is square, so the minimum
+        // height follows the width.
+        Layout.preferredWidth: widget.appleMusicStyle ? 340 : Math.max(330, imageContainer.width + 10)  // Minimum width of 300
+        Layout.preferredHeight: widget.appleMusicStyle ? appleMusicLoader.fullRepHeight : Math.max(330, imageContainer.height + 10)  // Minimum height of 300
+        Layout.minimumWidth: widget.appleMusicStyle ? 300 : 330
         // Set minimum height to the content height
-        Layout.minimumHeight: column.implicitHeight
+        Layout.minimumHeight: widget.appleMusicStyle ? appleMusicLoader.fullRepHeight : column.implicitHeight
 
         Layout.maximumWidth: 500
 
@@ -1162,8 +1210,37 @@ PlasmoidItem {
             }
         }
 
+        // Apple Music style full player (replaces the classic column below).
+        // Same -10 margins as the classic column so it reaches the frame edge.
+        Loader {
+            id: appleMusicLoader
+            anchors.fill: parent
+            anchors.margins: -10
+            active: widget.appleMusicStyle
+            readonly property real fullRepHeight: item ? Math.max(0, item.implicitHeight - 20) : 0
+
+            sourceComponent: AppleMusicPlayer {
+                media: player
+                fullArt: plasmoid.configuration.appleMusicFullArt
+                expanded: widget.expanded
+                backdropColor: widget.artBackdropColor
+                textSwapDir: widget.textSwapDir
+                bottomCornerRadius: plasmoid.configuration.bottomCornerRadius
+                scrollingSpeed: plasmoid.configuration.textScrollingSpeed
+                onPreviousRequested: {
+                    widget.textSwapDir = -1  // glide right
+                    player.previous()
+                }
+                onNextRequested: {
+                    widget.textSwapDir = 1  // glide left
+                    player.next()
+                }
+            }
+        }
+
         ColumnLayout {
             id: column
+            visible: !widget.appleMusicStyle
             clip: true
             // Clip everything (incl. the visualizer overflow) to a rounded
             // rect. Plasma's SVG theme hints don't tell us the bg corner
@@ -1352,7 +1429,8 @@ PlasmoidItem {
                 // Original properties
                 songPosition: player.songPosition
                 songLength: player.songLength
-                playing: player.playbackStatus === Mpris.PlaybackStatus.Playing
+                // Hidden classic player shouldn't keep polling the position.
+                playing: player.playbackStatus === Mpris.PlaybackStatus.Playing && !widget.appleMusicStyle
                 lossless: player.lossless
                 enableChangePosition: player.canSeek
                 onRequireChangePosition: (position) => player.setPosition(position)
@@ -1387,7 +1465,8 @@ PlasmoidItem {
                         yScale: plasmoid.configuration.vizScale
                     }
 
-                    isPlaying: player.playbackStatus === Mpris.PlaybackStatus.Playing
+                    // Stop the backend socket and animation while the classic player is hidden.
+                    isPlaying: player.playbackStatus === Mpris.PlaybackStatus.Playing && !widget.appleMusicStyle
                     accentColor: widget.dominantColor
                     intensity: plasmoid.configuration.vizIntensity
                     bellWidth: plasmoid.configuration.vizBellWidth

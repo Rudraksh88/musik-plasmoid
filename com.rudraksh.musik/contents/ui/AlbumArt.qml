@@ -13,6 +13,9 @@ Item {
     property url source
     property url fallback
     property real radius: 0
+    property int fillMode: Image.PreserveAspectFit
+    // Scale the incoming art grows/shrinks from during a swap.
+    property real swapScaleFrom: 0.94
 
     readonly property url _target: (source && String(source).length) ? source : fallback
 
@@ -49,7 +52,7 @@ Item {
         _pending = false
         var back = _frontIsA ? imgB : imgA
         var front = _frontIsA ? imgA : imgB
-        back.scale = 0.94
+        back.scale = root.swapScaleFrom
         back.opacity = 0
         fadeIn.target = back
         zoomIn.target = back
@@ -60,7 +63,7 @@ Item {
     Image {
         id: imgA
         anchors.fill: parent
-        fillMode: Image.PreserveAspectFit
+        fillMode: root.fillMode
         asynchronous: true
         cache: true
         layer.enabled: true
@@ -73,7 +76,7 @@ Item {
     Image {
         id: imgB
         anchors.fill: parent
-        fillMode: Image.PreserveAspectFit
+        fillMode: root.fillMode
         asynchronous: true
         cache: true
         opacity: 0

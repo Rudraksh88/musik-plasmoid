@@ -24,6 +24,11 @@ Item {
     property var hoveredOnPlasmoid: false
     property var fullRepresentation: false
     property bool accented: false
+    // Apple Music style vibrancy override: "" keeps the classic look,
+    // "primary" / "secondary" follow AmVibrant's recipes for both text copies.
+    property string vibrancy: ""
+    readonly property bool vibrant: vibrancy !== ""
+    readonly property bool vibrantSecondary: vibrancy === "secondary"
 
     readonly property bool shouldScroll: textMetrics.width > width
     readonly property int scrollDuration: shouldScroll ? ((25 * (11 - speed) + 25) * text.length) : 0
@@ -185,8 +190,10 @@ Item {
             PlasmaComponents3.Label {
                 id: mainText
                 text: root.text
-                color: fullRepresentation ? root.textColor : 'white'
-                opacity: fullRepresentation ? accented ? 1.0 : 0.44 : hoveredOnPlasmoid ? 0.55 : 0.44
+                color: root.vibrant ? (root.vibrantSecondary ? "#08FFFFFF" : "white")
+                                    : fullRepresentation ? root.textColor : 'white'
+                opacity: root.vibrant ? (root.vibrantSecondary ? 1.0 : 0.44)
+                                      : fullRepresentation ? accented ? 1.0 : 0.44 : hoveredOnPlasmoid ? 0.55 : 0.44
                 Behavior on opacity {
                     NumberAnimation {
                         duration: 200
@@ -196,7 +203,7 @@ Item {
                 // layer.enabled: !fullRepresentation
 
                 // Only enable when text doesnt have accent color
-                layer.enabled: !accented
+                layer.enabled: root.vibrant || !accented
                 // Plasma may reposition the whole compact applet by a
                 // fractional scene pixel when neighbouring applets resize.
                 // Bilinear sampling then softens this cached text layer even
@@ -204,9 +211,9 @@ Item {
                 layer.smooth: false
                 layer.textureSize: Qt.size(Math.ceil(width * 3), Math.ceil(height * 3))
                 layer.effect: MultiEffect {
-                    brightness: 0.8
-                    contrast: 0.07
-                    saturation: 1.0
+                    brightness: root.vibrantSecondary ? 10.0 : 0.8
+                    contrast: root.vibrantSecondary ? 8.8 : 0.07
+                    saturation: root.vibrantSecondary ? 0.0 : 1.0
                 }
             }
 
@@ -221,11 +228,11 @@ Item {
             PlasmaComponents3.Label {
                 id: duplicateText
                 text: root.text
-                color: fullRepresentation ? root.textColor : 'white'
+                color: mainText.color
                 font: mainText.font
                 visible: root.shouldScroll
 
-                opacity: fullRepresentation ? accented ? 1.0 : 0.44 : hoveredOnPlasmoid ? 0.55 : 0.44
+                opacity: mainText.opacity
                 Behavior on opacity {
                     NumberAnimation {
                         duration: 200
@@ -233,13 +240,14 @@ Item {
                 }
 
                 // layer.enabled: !fullRepresentation
-                layer.enabled: !accented
+                layer.enabled: root.vibrant || !accented
                 layer.smooth: false
                 layer.textureSize: Qt.size(Math.ceil(width * 3), Math.ceil(height * 3))
                 layer.effect: MultiEffect {
-                    brightness: 0.88
-                    contrast: 0.08
-                    saturation: 1.6
+                    // Vibrancy mode mirrors mainText so both copies match while scrolling.
+                    brightness: root.vibrant ? (root.vibrantSecondary ? 10.0 : 0.8) : 0.88
+                    contrast: root.vibrant ? (root.vibrantSecondary ? 8.8 : 0.07) : 0.08
+                    saturation: root.vibrant ? (root.vibrantSecondary ? 0.0 : 1.0) : 1.6
                 }
             }
         }
