@@ -29,6 +29,13 @@ Item {
     property real reactivity: 0.65   // 0 floaty .. 1 snappy
     property real punch: 0.8         // gamma; <1 boosts quiet detail
 
+    // The player whose audio to capture (MPRIS process id + names); the
+    // backend records only that player's PipeWire stream.
+    property int targetPid: 0
+    property var targetNames: []
+    onTargetPidChanged: pushConfig()
+    onTargetNamesChanged: pushConfig()
+
     onBellWidthChanged: pushConfig()
     onBellFloorChanged: pushConfig()
     onReactivityChanged: pushConfig()
@@ -40,7 +47,9 @@ Item {
                 bellWidth: bellWidth,
                 bellFloor: bellFloor,
                 reactivity: reactivity,
-                gamma: punch
+                gamma: punch,
+                target: root.targetPid || (root.targetNames && root.targetNames.length)
+                    ? { pid: root.targetPid, names: root.targetNames } : null
             }))
         }
     }

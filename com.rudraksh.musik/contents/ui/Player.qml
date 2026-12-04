@@ -6,141 +6,165 @@ import org.kde.plasma.plasma5support as P5Support
 QtObject {
     id: root
 
+    // ---- Player selection
+    //
+    // allowedSources is an allowlist of players, matched (case-insensitively,
+    // ignoring paths and ".desktop") against a player's desktop entry, its
+    // identity, or the last part of a reverse-DNS desktop entry
+    // ("org.fooyin.fooyin" -> "fooyin"). Empty, or containing "any", allows
+    // every player.
+    //
+    // Among allowed players the widget stays on the one it has and switches
+    // only when another allowed player goes from not-playing to Playing (you
+    // resumed it), or when a newly opened allowed player is already playing.
+    // A browser tab stuck in a stale "Playing" state can't keep stealing it.
+    // Nothing here writes back to the configuration.
+    property var allowedSources: []
+
     property var mpris2Model: Mpris.Mpris2Model {
-        onRowsInserted: (_, rowIndex) => {
-            selectPlayerSource(rowIndex);
+        onRowsInserted: (parent, first, last) => {
+            for (let i = first; i <= last; i++) {
+                const p = root.containerAt(i)
+                if (!p)
+                    continue
+                const key = String(p)
+                const known = key in root._lastStatus
+                root._lastStatus[key] = p.playbackStatus
+                if (root._seeded && !known && p.playbackStatus === Mpris.PlaybackStatus.Playing
+                        && root.isAllowed(p))
+                    root.switchToPlayer(p)
+            }
+            root.ensureValidCurrent()
         }
-
-        // Use rowsChanged signal instead of sourcesChanged
-        onRowsRemoved: () => {
-            // When players are removed, also check what's still available
-            initTimer.restart();
-        }
-
-        // We can also check when the model data changes
-        onDataChanged: () => {
-            checkPlayingPlayers();
-        }
+        onRowsRemoved: root.ensureValidCurrent()
+        onDataChanged: root.scanTransitions()
     }
 
-    property string sourceName: "any"
-    property bool prioritizePlayingSource: true // New property to control priority behavior
+    onAllowedSourcesChanged: ensureValidCurrent()
 
-    readonly property bool ready: {
-        if (!mpris2Model.currentPlayer) {
+    function normalizeName(name) {
+        let s = String(name || "").toLowerCase().trim()
+        if (s.endsWith(".desktop"))
+            s = s.slice(0, -8)
+        const slash = s.lastIndexOf("/")
+        if (slash >= 0)
+            s = s.slice(slash + 1)
+        return s
+    }
+
+    // Names a player can be allowed (and its audio found) by.
+    function namesOf(player) {
+        if (!player)
+            return []
+        const entry = normalizeName(player.desktopEntry)
+        const identity = normalizeName(player.identity)
+        const names = [entry, identity]
+        if (entry.indexOf(".") >= 0)
+            names.push(entry.split(".").pop())
+        return names.filter((n, i) => n && names.indexOf(n) === i)
+    }
+
+    function isAllowed(player) {
+        if (!player)
             return false
-        }
-        return mpris2Model.currentPlayer.desktopEntry === sourceName || sourceName === "any";
+        const list = (allowedSources || []).map(normalizeName).filter(n => n)
+        if (list.length === 0 || list.indexOf("any") >= 0)
+            return true
+        const names = namesOf(player)
+        return list.some(n => names.indexOf(n) >= 0)
     }
 
-    // Initialization timer to select active source after shell restart
+    function containerAt(i) {
+        return mpris2Model.data(mpris2Model.index(i, 0), Qt.UserRole + 1)
+    }
+
+    // The real player rows. Row 0 is Plasma's multiplexer, which hands out the
+    // same container object as whichever player Plasma considers active, so a
+    // container seen at a later row wins over its multiplexer alias.
+    function playerRows() {
+        const rows = []
+        const count = mpris2Model.rowCount()
+        for (let i = count - 1; i >= 0; i--) {
+            const p = containerAt(i)
+            if (p && !rows.some(r => r.player === p))
+                rows.unshift({ index: i, player: p })
+        }
+        return rows
+    }
+
+    function switchToPlayer(player) {
+        const row = playerRows().find(r => r.player === player)
+        if (row && mpris2Model.currentIndex !== row.index)
+            mpris2Model.currentIndex = row.index
+    }
+
+    // Keep the current player if it is still open and allowed (pinning it to
+    // its own row rather than the multiplexer alias); otherwise pick an
+    // allowed one, preferring one that is playing.
+    function ensureValidCurrent() {
+        const rows = playerRows()
+        const current = mpris2Model.currentPlayer
+        const currentRow = rows.find(r => r.player === current)
+        if (current && currentRow && isAllowed(current)) {
+            if (mpris2Model.currentIndex !== currentRow.index)
+                mpris2Model.currentIndex = currentRow.index
+            return
+        }
+        const allowed = rows.filter(r => isAllowed(r.player))
+        if (allowed.length === 0)
+            return
+        const playing = allowed.find(r => r.player.playbackStatus === Mpris.PlaybackStatus.Playing)
+        const pick = playing || allowed[0]
+        if (mpris2Model.currentIndex !== pick.index)
+            mpris2Model.currentIndex = pick.index
+    }
+
+    // Last seen playbackStatus per player, to tell a fresh resume
+    // (not-playing -> Playing) from a player that has been Playing all along.
+    property var _lastStatus: ({})
+    property bool _seeded: false
+
+    function scanTransitions() {
+        for (const r of playerRows()) {
+            const key = String(r.player)
+            const previous = _lastStatus[key]
+            const now = r.player.playbackStatus
+            _lastStatus[key] = now
+            if (_seeded && previous !== undefined && previous !== Mpris.PlaybackStatus.Playing
+                    && now === Mpris.PlaybackStatus.Playing && isAllowed(r.player))
+                switchToPlayer(r.player)
+        }
+        ensureValidCurrent()
+    }
+
+    // After a shell restart the model fills in asynchronously: record every
+    // player's state first, so already-playing players aren't mistaken for
+    // fresh resumes, then pick.
     property var initTimer: Timer {
-        id: initTimer
         interval: 1000
         running: true
-        repeat: false
         onTriggered: {
-            selectActiveSource();
+            for (const r of root.playerRows())
+                root._lastStatus[String(r.player)] = r.player.playbackStatus
+            root._seeded = true
+            root.ensureValidCurrent()
         }
     }
 
-    // Timer to periodically check for playing sources (can be adjusted or disabled)
+    // Safety net: only recovers a lost or disallowed current player.
     property var checkTimer: Timer {
         interval: 5000
-        running: prioritizePlayingSource
+        running: true
         repeat: true
-        onTriggered: {
-            checkPlayingPlayers();
-        }
+        onTriggered: root.ensureValidCurrent()
     }
 
-    // Check if any players have started playing
-    function checkPlayingPlayers() {
-        if (!prioritizePlayingSource) return;
+    readonly property bool ready: mpris2Model.currentPlayer ? isAllowed(mpris2Model.currentPlayer) : false
 
-        // Only look for playing sources if we don't already have one
-        if (ready && mpris2Model.currentPlayer &&
-            mpris2Model.currentPlayer.playbackStatus === Mpris.PlaybackStatus.Playing) {
-            return; // Already have a playing source selected
-        }
-
-        // Otherwise scan for any playing sources
-        selectActiveSource();
-    }
-
-    // Function to select a player when a new source is added
-    function selectPlayerSource(rowIndex) {
-        const CONTAINER_ROLE = Qt.UserRole + 1
-        const player = mpris2Model.data(mpris2Model.index(rowIndex, 0), CONTAINER_ROLE)
-
-        // If this is the configured source, use it
-        if (player.desktopEntry === root.sourceName) {
-            mpris2Model.currentIndex = rowIndex;
-            return;
-        }
-
-        // If we're prioritizing playing sources and this one is playing
-        if (prioritizePlayingSource && player.playbackStatus === Mpris.PlaybackStatus.Playing) {
-            // Check if we should override the current selection
-            let shouldOverride = false;
-
-            // If no source is selected yet or "any" is selected
-            if (sourceName === "any") {
-                shouldOverride = true;
-            }
-            // If current player is not playing but this one is
-            else if (mpris2Model.currentPlayer &&
-                    mpris2Model.currentPlayer.playbackStatus !== Mpris.PlaybackStatus.Playing) {
-                shouldOverride = true;
-            }
-
-            if (shouldOverride) {
-                console.log("Selecting active player:", player.desktopEntry);
-                mpris2Model.currentIndex = rowIndex;
-                // Update the source name to the playing source
-                sourceName = player.desktopEntry;
-            }
-        }
-    }
-
-    // Function to scan all sources and find any actively playing source
-    function selectActiveSource() {
-        if (!prioritizePlayingSource || mpris2Model.rowCount() === 0) return;
-
-        // First pass: look for playing sources
-        for (let i = 0; i < mpris2Model.rowCount(); i++) {
-            const CONTAINER_ROLE = Qt.UserRole + 1
-            const player = mpris2Model.data(mpris2Model.index(i, 0), CONTAINER_ROLE)
-
-            if (player.playbackStatus === Mpris.PlaybackStatus.Playing) {
-                console.log("Found playing source:", player.desktopEntry);
-                mpris2Model.currentIndex = i;
-                // Update the source name to the playing source
-                sourceName = player.desktopEntry;
-                return;
-            }
-        }
-
-        // Second pass: if no playing source, try to find the configured source
-        if (sourceName !== "any") {
-            for (let i = 0; i < mpris2Model.rowCount(); i++) {
-                const CONTAINER_ROLE = Qt.UserRole + 1
-                const player = mpris2Model.data(mpris2Model.index(i, 0), CONTAINER_ROLE)
-
-                if (player.desktopEntry === sourceName) {
-                    console.log("Using configured source:", player.desktopEntry);
-                    mpris2Model.currentIndex = i;
-                    return;
-                }
-            }
-        }
-
-        // Last resort: if we're using "any" and no playing source was found, use the first source
-        if (sourceName === "any" && mpris2Model.rowCount() > 0) {
-            console.log("Using first available source");
-            mpris2Model.currentIndex = 0;
-        }
-    }
+    // For the visualizer: find this player's own audio stream by its process.
+    readonly property int pid: ready ? (mpris2Model.currentPlayer.instancePid || 0) : 0
+    readonly property var names: ready ? namesOf(mpris2Model.currentPlayer) : []
+    readonly property string identity: ready ? mpris2Model.currentPlayer.identity : ""
 
     readonly property string artists: ready ? mpris2Model.currentPlayer.artist : ""
     readonly property string title: ready ? mpris2Model.currentPlayer.track : ""

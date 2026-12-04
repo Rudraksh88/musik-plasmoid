@@ -620,6 +620,8 @@ Item {
     AmSpectrum {
         id: spectrum
         active: root.fullArt && root.musicWave && root.playing && root.expanded
+        targetPid: root.media ? root.media.pid : 0
+        targetNames: root.media ? root.media.names : []
     }
 
     // ------------------------------------------------------------------

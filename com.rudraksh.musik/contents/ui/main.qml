@@ -8,6 +8,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.private.mpris as Mpris
 import QtWebEngine 1.15
 import QtQuick.Effects
+import QtQuick.Window
 // import "./lib/audioMotion-analyzer.js" as AudioMotion
 
 PlasmoidItem {
@@ -59,58 +60,21 @@ PlasmoidItem {
 
     Player {
         id: player
-        sourceName: plasmoid.configuration.sources[plasmoid.configuration.sourceIndex]
+        // Only these players may be shown (empty = any); see Player.qml.
+        allowedSources: plasmoid.configuration.allowedSources
         onReadyChanged: {
             Plasmoid.status = player.ready ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.HiddenStatus
             console.debug(`Player ready changed: ${player.ready} -> plasmoid status changed: ${Plasmoid.status}`)
         }
-
-        // Add this property to track when configuration changes
-        property bool updatingFromPlayer: false
-
-        // Update your component to listen to source changes
-        onSourceNameChanged: {
-            if (!updatingFromPlayer) return;
-
-            // Find the index of the new source in the configuration
-            const sourceIndex = plasmoid.configuration.sources.indexOf(sourceName);
-            if (sourceIndex >= 0) {
-                console.log(`Updating configuration to source: ${sourceName} (index: ${sourceIndex})`);
-                plasmoid.configuration.sourceIndex = sourceIndex;
-            } else if (sourceName !== "any") {
-                // If the source isn't in our configuration yet, add it
-                console.log(`Adding new source to configuration: ${sourceName}`);
-                let newSources = [...plasmoid.configuration.sources];
-                newSources.push(sourceName);
-                plasmoid.configuration.sources = newSources;
-                plasmoid.configuration.sourceIndex = newSources.length - 1;
-            }
-
-            updatingFromPlayer = false;
-        }
     }
 
-    // To handle resuming from suspend, add this:
+    // Re-check the selection when the widget's window reappears (resume from
+    // suspend, shell restart).
     Connections {
-        target: QtQuick.Window.window
+        target: widget.Window.window
         function onVisibleChanged() {
-            if (QtQuick.Window.window.visible) {
-                console.log("Window became visible, checking for active sources");
-                player.updatingFromPlayer = true;
-                player.selectActiveSource();
-            }
-        }
-    }
-
-    // Add this to handle manual source selection from the configuration
-    Connections {
-        target: plasmoid.configuration
-        function onSourceIndexChanged() {
-            if (player.updatingFromPlayer) return;
-
-            const newSource = plasmoid.configuration.sources[plasmoid.configuration.sourceIndex];
-            console.log(`Configuration source changed to: ${newSource}`);
-            player.sourceName = newSource;
+            if (widget.Window.window && widget.Window.window.visible)
+                player.ensureValidCurrent()
         }
     }
 
@@ -370,6 +334,8 @@ PlasmoidItem {
                 appIconSize: plasmoid.configuration.useCustomPanelAppIconSize ? plasmoid.configuration.panelAppIconSize : widget.height
                 icon: plasmoid.configuration.panelIcon
                 imageUrl: player.artUrl
+                // The app icon follows the player MusiK shows, not Plasma's pick.
+                playerIdentity: player.identity
                 imageRadius: plasmoid.configuration.albumCoverRadius
                 type: plasmoid.configuration.useAlbumCoverAsPanelIcon ? "image": "icon"
                 Layout.rightMargin: 0
@@ -1512,6 +1478,9 @@ PlasmoidItem {
                     streakSoften: plasmoid.configuration.vizStreakSoften
                     capHueMode: plasmoid.configuration.vizCapHueMode
                     capSize: plasmoid.configuration.vizCapSize
+                    // Capture only the shown player's audio.
+                    targetPid: player.pid
+                    targetNames: player.names
                     visible: plasmoid.configuration.audioVisualization
                 }
 

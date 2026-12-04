@@ -15,6 +15,21 @@ Item {
     // a fixed --bars and frames of another length are rejected.
     property int barCount: 48
 
+    // The player whose audio to capture (MPRIS process id + names); the
+    // backend records only that player's PipeWire stream.
+    property int targetPid: 0
+    property var targetNames: []
+    onTargetPidChanged: pushTarget()
+    onTargetNamesChanged: pushTarget()
+    function pushTarget() {
+        if (socket.status !== WebSocket.Open)
+            return
+        socket.sendTextMessage(JSON.stringify({
+            target: targetPid || (targetNames && targetNames.length)
+                ? { pid: targetPid, names: targetNames } : null
+        }))
+    }
+
     readonly property bool live: socket.status === WebSocket.Open && hasData
     property bool hasData: false
 
@@ -69,7 +84,12 @@ Item {
             root._targets = next
             root.hasData = true
         }
-        onStatusChanged: if (socket.status !== WebSocket.Open) root.hasData = false
+        onStatusChanged: {
+            if (socket.status === WebSocket.Open)
+                root.pushTarget()
+            else
+                root.hasData = false
+        }
     }
 
     // While wanted but not connected: (re)spawn the backend and retry.

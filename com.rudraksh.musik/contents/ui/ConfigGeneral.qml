@@ -5,6 +5,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents3
 import org.kde.kcmutils as KCM
 import QtQuick.Dialogs as QtDialogs
+import org.kde.plasma.private.mpris as Mpris
 
 KCM.SimpleKCM {
     id: configPage
@@ -25,8 +26,41 @@ KCM.SimpleKCM {
     property alias cfg_bottomCornerRadius: bottomCornerRadius.value
     property alias cfg_commandsInPanel: commandsInPanel.checked
     property alias cfg_maxSongWidthInPanel: maxSongWidthInPanel.value
-    property alias cfg_sourceIndex: sourceComboBox.currentIndex
-    property alias cfg_sources: sourceComboBox.model
+    property var cfg_allowedSources: []
+
+    function addAllowedSource(name) {
+        const clean = String(name || "").trim()
+        if (!clean)
+            return
+        const list = [...(cfg_allowedSources || [])]
+        if (list.some(n => n.toLowerCase() === clean.toLowerCase()))
+            return
+        list.push(clean)
+        cfg_allowedSources = list
+    }
+
+    function removeAllowedSource(index) {
+        const list = [...(cfg_allowedSources || [])]
+        list.splice(index, 1)
+        cfg_allowedSources = list
+    }
+
+    // Open MPRIS players, offered as suggestions when adding a source.
+    Mpris.Mpris2Model {
+        id: openPlayers
+        function names() {
+            const seen = []
+            for (let i = 0; i < rowCount(); i++) {
+                const p = data(index(i, 0), Qt.UserRole + 1)
+                if (!p)
+                    continue
+                const name = p.desktopEntry || p.identity
+                if (name && seen.indexOf(name) < 0)
+                    seen.push(name)
+            }
+            return seen
+        }
+    }
     property alias cfg_textScrollingSpeed: textScrollingSpeed.value
     property alias cfg_separateText: separateText.checked
     property alias cfg_textScrollingBehaviour: scrollingBehaviourRadio.value
@@ -262,16 +296,65 @@ KCM.SimpleKCM {
             Kirigami.FormData.label: "Sources"
         }
 
-        ComboBox {
-            id: sourceComboBox
-            editable: true
+        ColumnLayout {
+            Kirigami.FormData.label: i18n("Allowed players:")
+            spacing: Kirigami.Units.smallSpacing
 
-            onAccepted: () => {
-                if (find(editText) === -1)
-                    model = [...model, editText]
+            Label {
+                visible: !configPage.cfg_allowedSources || configPage.cfg_allowedSources.length === 0
+                text: i18n("Any player (the list is empty)")
+                opacity: 0.7
             }
 
-            Kirigami.FormData.label: i18n("Preferred MPRIS2 source:")
+            Repeater {
+                model: configPage.cfg_allowedSources
+
+                RowLayout {
+                    required property string modelData
+                    required property int index
+
+                    Label {
+                        text: modelData
+                        Layout.preferredWidth: Kirigami.Units.gridUnit * 12
+                        elide: Text.ElideRight
+                    }
+                    ToolButton {
+                        icon.name: "list-remove"
+                        display: AbstractButton.IconOnly
+                        text: i18n("Remove")
+                        onClicked: configPage.removeAllowedSource(index)
+                    }
+                }
+            }
+
+            RowLayout {
+                ComboBox {
+                    id: newSource
+                    editable: true
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 12
+                    model: openPlayers.names()
+                    onAccepted: configPage.addAllowedSource(editText)
+                    // Refresh the suggestions when players come and go.
+                    Connections {
+                        target: openPlayers
+                        function onRowsInserted() { newSource.model = openPlayers.names() }
+                        function onRowsRemoved() { newSource.model = openPlayers.names() }
+                    }
+                }
+                Button {
+                    text: i18n("Add")
+                    icon.name: "list-add"
+                    onClicked: configPage.addAllowedSource(newSource.editText)
+                }
+            }
+
+            Label {
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                wrapMode: Text.WordWrap
+                opacity: 0.7
+                font: Kirigami.Theme.smallFont
+                text: i18n("Only these players are shown, and only their own audio drives the visualizer, so other sound such as a browser tab playing in the background is ignored. Match by desktop file or player name, e.g. spotify, org.fooyin.fooyin, firefox. Among allowed players the widget switches to the one you last resumed.")
+            }
         }
 
         Kirigami.Separator {

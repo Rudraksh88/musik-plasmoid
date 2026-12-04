@@ -15,10 +15,13 @@ Item {
     property real size: Kirigami.Units.iconSizes.medium
     property real appIconSize: size
     property bool hoveredOnPlasmoid: false
+    // Identity of the player MusiK is showing; falls back to Plasma's pick.
+    property string playerIdentity: ""
 
     Mpris.Mpris2Model {
         id: mpris2Source
-        readonly property string sourceName: mpris2Source.currentPlayer.identity.toLowerCase()
+        readonly property string sourceName: (root.playerIdentity
+            || (mpris2Source.currentPlayer ? mpris2Source.currentPlayer.identity : "")).toLowerCase()
     }
 
     Layout.preferredHeight: size

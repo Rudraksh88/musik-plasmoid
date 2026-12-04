@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """MusiK visualizer backend.
 
-Captures system audio from the default sink monitor (via parec, works on
-PulseAudio and PipeWire), computes a Zune-style bell-curve spectrum (bass
-in the center, fanning out to highs), and streams normalized bar heights
-as JSON arrays over a minimal localhost WebSocket server.
+Captures the audio of the player the widget is showing, and only that
+player: clients send {"target": {"pid": <MPRIS process id>, "names": [...]}},
+and the backend finds that player's PipeWire output stream (pw-dump) and
+records just that stream (pw-record --target). Other sound (a browser tab
+autoplaying in the background, notifications, games) never reaches the
+bars. With no target, or no matching stream, it sends silence.
 
-Dependencies: numpy, libpulse (parec). No pip packages required beyond numpy.
+It computes a Zune-style bell-curve spectrum (bass in the center, fanning
+out to highs) and streams normalized bar heights as JSON arrays over a
+minimal localhost WebSocket server.
+
+Dependencies: numpy, PipeWire (pw-dump, pw-record).
 
 Only one instance runs per port: if the port is already bound, the new
 process exits silently. The process exits on its own when no client has
@@ -17,6 +23,8 @@ import argparse
 import base64
 import hashlib
 import json
+import os
+import select
 import socket
 import struct
 import subprocess
@@ -34,6 +42,10 @@ HOP_SIZE = 1024          # ~43 frames/sec
 F_MIN = 40.0
 F_MAX = 15000.0
 IDLE_EXIT_SECS = 180     # exit when no client connected for this long
+PID_ANCESTRY_DEPTH = 8   # how far up a stream's process tree to look for the player
+RESCAN_SECS = 1.0        # retry interval while the player's stream can't be found
+STALL_SECS = 0.25        # no audio for this long -> send silence so bars fall
+RESTREAM_SECS = 2.0      # no audio for this long -> look for the stream again
 
 
 class WSServer:
@@ -49,6 +61,8 @@ class WSServer:
         self.lock = threading.Lock()
         self.last_client_seen = time.monotonic()
         self.on_message = on_message
+        # {"pid": int, "names": [str]} of the player to capture, or None.
+        self.target = None
         threading.Thread(target=self._accept_loop, daemon=True).start()
 
     def _accept_loop(self):
@@ -158,6 +172,10 @@ class WSServer:
                 self.last_client_seen = time.monotonic()
             return len(self.clients)
 
+    def client_count(self):
+        with self.lock:
+            return len(self.clients)
+
     def idle_for(self):
         with self.lock:
             if self.clients:
@@ -249,41 +267,178 @@ class BellSpectrum:
         return np.clip(bars, 0.0, 1.0)
 
 
+def _normalize(name):
+    s = str(name or "").lower().strip()
+    if s.endswith(".desktop"):
+        s = s[:-8]
+    s = s.rsplit("/", 1)[-1]
+    return s
+
+
+def _name_variants(name):
+    n = _normalize(name)
+    out = {n} if n else set()
+    if "." in n:
+        out.add(n.rsplit(".", 1)[-1])
+    return out
+
+
+def _parent_pid(pid):
+    try:
+        with open(f"/proc/{pid}/status", "r") as f:
+            for line in f:
+                if line.startswith("PPid:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def _descends_from(pid, ancestor):
+    """True if `pid` is `ancestor` or one of its descendants. Browsers play
+    audio from a child process of the one that registers on MPRIS."""
+    for _ in range(PID_ANCESTRY_DEPTH):
+        if not pid or pid <= 1:
+            return False
+        if pid == ancestor:
+            return True
+        pid = _parent_pid(pid)
+    return False
+
+
+def _as_pid(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def find_player_stream(target):
+    """object.serial of the target player's audio output stream, or None.
+
+    Matched by process first: the stream's own application.process.id and
+    its PipeWire client's kernel-verified pipewire.sec.pid, against the
+    player's MPRIS process (or its descendants). Falls back to exact names
+    (binary / application / node name vs the player's desktop entry and
+    identity) for streams that carry no usable pid. A running stream wins
+    over an idle one."""
+    pid = _as_pid(target.get("pid"))
+    wanted = set()
+    for n in target.get("names") or []:
+        wanted |= _name_variants(n)
+    try:
+        dump = json.loads(subprocess.check_output(
+            ["pw-dump"], stderr=subprocess.DEVNULL, timeout=3))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+    clients = {o.get("id"): o.get("info", {}).get("props", {})
+               for o in dump if o.get("type") == "PipeWire:Interface:Client"}
+    best = None
+    for o in dump:
+        if o.get("type") != "PipeWire:Interface:Node":
+            continue
+        info = o.get("info", {})
+        props = info.get("props", {})
+        if props.get("media.class") != "Stream/Output/Audio":
+            continue
+        client = clients.get(props.get("client.id"), {})
+
+        score = 0
+        if pid:
+            pids = {_as_pid(props.get("application.process.id")),
+                    _as_pid(client.get("pipewire.sec.pid")),
+                    _as_pid(client.get("application.process.id"))}
+            if any(_descends_from(p, pid) for p in pids if p):
+                score = 2
+        if not score and wanted:
+            names = set()
+            for key in ("application.process.binary", "application.name", "node.name"):
+                names |= _name_variants(props.get(key)) | _name_variants(client.get(key))
+            if names & wanted:
+                score = 1
+        if not score:
+            continue
+        if info.get("state") == "running":
+            score += 0.5
+        serial = props.get("object.serial")
+        if serial is not None and (best is None or score > best[0]):
+            best = (score, serial)
+    return best[1] if best else None
+
+
 def capture_loop(server, spectrum):
     ring = np.zeros(FFT_SIZE, dtype=np.float32)
     hop_bytes = HOP_SIZE * 4
+    silence = json.dumps([0.0] * spectrum.bar_count)
 
     while True:
         if server.idle_for() > IDLE_EXIT_SECS:
             sys.exit(0)
+        target = server.target
+        # Nobody listening, or nothing to follow: stay idle (and silent).
+        if not server.client_count() or not target:
+            if target is None:
+                server.broadcast(silence)
+            time.sleep(0.25)
+            continue
+
+        serial = find_player_stream(target)
+        if serial is None:
+            server.broadcast(silence)
+            time.sleep(RESCAN_SECS)
+            continue
+
         proc = subprocess.Popen(
             [
-                "parec",
-                "-d", "@DEFAULT_MONITOR@",
-                "--format=float32le",
+                "pw-record",
+                "--target", str(serial),
+                "--raw",
+                "--format=f32",
                 f"--rate={RATE}",
                 "--channels=1",
-                "--latency-msec=50",
+                "--latency=50ms",
+                "-",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
+        fd = proc.stdout.fileno()
+        buf = b""
+        last_audio = time.monotonic()
+        last_silence = 0.0
         try:
-            while True:
-                data = proc.stdout.read(hop_bytes)
-                if not data or len(data) < hop_bytes:
-                    break  # parec died (e.g. device change); respawn
-                ring[:-HOP_SIZE] = ring[HOP_SIZE:]
-                ring[-HOP_SIZE:] = np.frombuffer(data, dtype=np.float32)
-                bars = spectrum.process(ring.astype(np.float64))
-                server.broadcast(json.dumps([round(float(b), 3) for b in bars]))
+            while server.target == target:
                 if server.idle_for() > IDLE_EXIT_SECS:
                     proc.kill()
                     sys.exit(0)
+                ready, _, _ = select.select([fd], [], [], STALL_SECS)
+                now = time.monotonic()
+                if ready:
+                    chunk = os.read(fd, hop_bytes - len(buf))
+                    if not chunk:
+                        break  # pw-record exited (stream or graph went away)
+                    buf += chunk
+                    last_audio = now
+                    if len(buf) < hop_bytes:
+                        continue
+                    ring[:-HOP_SIZE] = ring[HOP_SIZE:]
+                    ring[-HOP_SIZE:] = np.frombuffer(buf, dtype=np.float32)
+                    buf = b""
+                    bars = spectrum.process(ring.astype(np.float64))
+                    server.broadcast(json.dumps([round(float(b), 3) for b in bars]))
+                    continue
+                # No audio: the player paused, or its stream went idle or was
+                # replaced (a browser opening a new one). Let the bars fall,
+                # and after a while look for the stream again.
+                if now - last_silence > STALL_SECS:
+                    server.broadcast(silence)
+                    last_silence = now
+                if now - last_audio > RESTREAM_SECS:
+                    break
         finally:
             proc.kill()
             proc.wait()
-        time.sleep(1)
 
 
 def main():
@@ -293,9 +448,15 @@ def main():
     args = parser.parse_args()
 
     spectrum = BellSpectrum(args.bars)
+    server = None
 
     def on_message(text):
-        spectrum.set_params(json.loads(text))
+        data = json.loads(text)
+        if "target" in data:
+            target = data.pop("target")
+            server.target = target if isinstance(target, dict) else None
+        if data:
+            spectrum.set_params(data)
 
     try:
         server = WSServer("127.0.0.1", args.port, on_message=on_message)
