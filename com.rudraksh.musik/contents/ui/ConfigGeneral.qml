@@ -16,6 +16,7 @@ KCM.SimpleKCM {
     property alias cfg_appleMusicDynamicBackdrop: appleMusicDynamicBackdrop.checked
     property alias cfg_appleMusicMusicWave: appleMusicMusicWave.checked
     property alias cfg_appleMusicGlassRim: appleMusicGlassRim.checked
+    property alias cfg_appleMusicWaveIndicator: appleMusicWaveIndicator.checked
     property alias cfg_panelIcon: panelIcon.value
     property alias cfg_useAlbumCoverAsPanelIcon: useAlbumCoverAsPanelIcon.checked
     property alias cfg_useCustomPanelAppIconSize: useCustomPanelAppIconSize.checked
@@ -165,6 +166,12 @@ KCM.SimpleKCM {
         CheckBox {
             id: appleMusicFullArt
             text: i18n("Full view album art")
+            enabled: appleMusicStyle.checked
+        }
+
+        CheckBox {
+            id: appleMusicWaveIndicator
+            text: i18n("Now-playing bars beside the title")
             enabled: appleMusicStyle.checked
         }
 

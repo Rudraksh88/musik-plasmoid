@@ -56,6 +56,8 @@ Item {
     property bool musicWave: true
     // Glass light (bell rim and glow) on the surface edge over full-bleed art.
     property bool glassRim: true
+    // Small now-playing bars beside the title.
+    property bool waveIndicator: true
     property int textSwapDir: 0
     property int scrollingSpeed: 3
 
@@ -636,7 +638,9 @@ Item {
             NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
         }
 
-        readonly property real textWidth: Math.max(0, width - wave.width - Math.round(14 * root.pt))
+        // With the bars turned off the title gets their space too.
+        readonly property real textWidth: Math.max(0, width - (root.waveIndicator
+            ? wave.width + Math.round(14 * root.pt) : 0))
 
         SongSwapText {
             id: titleSwap
@@ -680,10 +684,18 @@ Item {
             anchors.right: parent.right
             y: Math.round((titleSwap.height - height) / 2)
             playing: root.playing
-            running: root.expanded
+            running: root.expanded && root.waveIndicator
             barWidth: 3 * root.pt
             gap: 2.8 * root.pt
             maxHeight: Math.round(16 * root.pt)
+            // Hidden while paused (settled dots say nothing). Its slot stays
+            // reserved so the title doesn't re-wrap or restart its marquee
+            // on every play/pause.
+            emphasis: root.waveIndicator && root.playing ? 1 : 0
+            visible: emphasis > 0
+            Behavior on emphasis {
+                NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
+            }
         }
     }
 
