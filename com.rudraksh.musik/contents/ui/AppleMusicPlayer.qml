@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Effects
+import QtQuick.Window
 import Qt5Compat.GraphicalEffects
 import org.kde.kirigami as Kirigami
 import org.kde.ksvg as KSvg
@@ -266,6 +267,55 @@ Item {
         NumberAnimation { duration: 560; easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1] }
     }
 
+    // Device-pixel snapping in window coordinates, for small shapes whose
+    // antialiased corners otherwise land on different sub-pixel phases (the
+    // layout is fractional at 1.5x and above). Plasma places the popup's
+    // content inside its window without this item's own x/y changing, so
+    // the scene origin is also refreshed when the window resizes and for a
+    // moment after the popup opens, while its layout settles.
+    property point sceneOrigin: Qt.point(0, 0)
+    function refreshSceneOrigin() {
+        const p = mapToItem(null, 0, 0)
+        if (p.x !== sceneOrigin.x || p.y !== sceneOrigin.y)
+            sceneOrigin = p
+    }
+    onXChanged: refreshSceneOrigin()
+    onYChanged: refreshSceneOrigin()
+    onWidthChanged: refreshSceneOrigin()
+    onHeightChanged: refreshSceneOrigin()
+    onVisibleChanged: refreshSceneOrigin()
+    Component.onCompleted: refreshSceneOrigin()
+    Connections {
+        target: root.Window.window
+        function onWidthChanged() { root.refreshSceneOrigin() }
+        function onHeightChanged() { root.refreshSceneOrigin() }
+    }
+    Timer {
+        id: originSettle
+        interval: 120
+        repeat: true
+        property int ticks: 0
+        onTriggered: {
+            root.refreshSceneOrigin()
+            if (++ticks >= 6) {
+                stop()
+                ticks = 0
+            }
+        }
+    }
+    function snapLength(v) {
+        const d = Screen.devicePixelRatio || 1
+        return Math.round(v * d) / d
+    }
+    function snapX(v) {
+        const d = Screen.devicePixelRatio || 1
+        return Math.round((v + sceneOrigin.x) * d) / d - sceneOrigin.x
+    }
+    function snapY(v) {
+        const d = Screen.devicePixelRatio || 1
+        return Math.round((v + sceneOrigin.y) * d) / d - sceneOrigin.y
+    }
+
     function formatTime(microseconds) {
         const total = Math.max(0, Math.floor(microseconds / 1000000))
         const hours = Math.floor(total / 3600)
@@ -287,7 +337,14 @@ Item {
         running: root.playing && root.expanded && !progress.pressed
         onTriggered: root.media.updatePosition()
     }
-    onExpandedChanged: if (expanded && media) media.updatePosition()
+    onExpandedChanged: {
+        if (expanded && media)
+            media.updatePosition()
+        if (expanded) {
+            originSettle.ticks = 0
+            originSettle.restart()
+        }
+    }
 
     // ------------------------------------------------------------------
     // Stage: backdrop, art, progressive blur and colour fade. Clipped to the
@@ -663,10 +720,13 @@ Item {
 
         Item {
             id: losslessBadge
-            anchors.centerIn: parent
             visible: root.media ? root.media.lossless : false
-            width: badgeRow.implicitWidth + Math.round(14 * root.pt)
-            height: Math.round(20 * root.pt)
+            width: root.snapLength(badgeRow.implicitWidth + Math.round(14 * root.pt))
+            height: root.snapLength(Math.round(20 * root.pt))
+            // Centred, then snapped to device pixels so all four rounded
+            // corners antialias alike.
+            x: root.snapX(timesRow.x + (timesRow.width - width) / 2) - timesRow.x
+            y: root.snapY(timesRow.y + (timesRow.height - height) / 2) - timesRow.y
 
             AmVibrant {
                 id: badgeFill
@@ -676,7 +736,7 @@ Item {
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: Math.round(6 * root.pt)
+                    radius: Math.round(4 * root.pt)
                     color: badgeFill.ink
                 }
             }
