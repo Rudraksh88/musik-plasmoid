@@ -23,6 +23,7 @@ Item {
     property int horizontalAlignment: Text.AlignLeft
     property var hoveredOnPlasmoid: false
     property var fullRepresentation: false
+    property bool accented: false
 
     readonly property bool shouldScroll: textMetrics.width > width
     readonly property int scrollDuration: shouldScroll ? ((25 * (11 - speed) + 25) * text.length) : 0
@@ -185,14 +186,17 @@ Item {
                 id: mainText
                 text: root.text
                 color: fullRepresentation ? root.textColor : 'white'
-                opacity: fullRepresentation ? 1.0 : hoveredOnPlasmoid ? 0.45 : 0.35
+                opacity: fullRepresentation ? accented ? 1.0 : 0.44 : hoveredOnPlasmoid ? 0.55 : 0.44
                 Behavior on opacity {
                     NumberAnimation {
                         duration: 200
                     }
                 }
 
-                layer.enabled: !fullRepresentation
+                // layer.enabled: !fullRepresentation
+
+                // Only enable when text doesnt have accent color
+                layer.enabled: !accented
                 // Plasma may reposition the whole compact applet by a
                 // fractional scene pixel when neighbouring applets resize.
                 // Bilinear sampling then softens this cached text layer even
@@ -221,20 +225,21 @@ Item {
                 font: mainText.font
                 visible: root.shouldScroll
 
-                opacity: fullRepresentation ? 1.0 : hoveredOnPlasmoid ? 0.45 : 0.35
+                opacity: fullRepresentation ? accented ? 1.0 : 0.44 : hoveredOnPlasmoid ? 0.55 : 0.44
                 Behavior on opacity {
                     NumberAnimation {
                         duration: 200
                     }
                 }
 
-                layer.enabled: !fullRepresentation
+                // layer.enabled: !fullRepresentation
+                layer.enabled: !accented
                 layer.smooth: false
                 layer.textureSize: Qt.size(Math.ceil(width * 3), Math.ceil(height * 3))
                 layer.effect: MultiEffect {
-                    brightness: 0.8
-                    contrast: 0.07
-                    saturation: 1.0
+                    brightness: 0.88
+                    contrast: 0.08
+                    saturation: 1.6
                 }
             }
         }

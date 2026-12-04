@@ -1283,7 +1283,8 @@ PlasmoidItem {
                     *   else use the dominant color
                     * else use the default color
                     */
-                    textColor: plasmoid.configuration.accentedSongName ? (plasmoid.configuration.useCustomColor ? plasmoid.configuration.accentColor : widget.dominantColor) : '#A8FFFFFF'
+                    textColor: plasmoid.configuration.accentedSongName ? (plasmoid.configuration.useCustomColor ? plasmoid.configuration.accentColor : widget.dominantColor) : 'white'
+                    accented: plasmoid.configuration.accentedSongName
                     fullRepresentation: true
                 }
             }
@@ -1314,7 +1315,8 @@ PlasmoidItem {
                     *   else use the dominant color
                     * else use the default color
                     */
-                    textColor: plasmoid.configuration.accentedArtistName ? (plasmoid.configuration.useCustomColor ? plasmoid.configuration.accentColor : widget.dominantColor) : '#A8FFFFFF'
+                    textColor: plasmoid.configuration.accentedArtistName ? (plasmoid.configuration.useCustomColor ? plasmoid.configuration.accentColor : widget.dominantColor) : 'white'
+                    accented: plasmoid.configuration.accentedArtistName
                     fullRepresentation: true
 
                     Connections {
@@ -1345,12 +1347,13 @@ PlasmoidItem {
                 progressColorOnHover: widget.dominantColor
                 defaultForegroundColor: widget.defaultForegroundColor
 
-                property font timeFont: widget.timerFont
+                timeFont: widget.timerFont
 
                 // Original properties
                 songPosition: player.songPosition
                 songLength: player.songLength
                 playing: player.playbackStatus === Mpris.PlaybackStatus.Playing
+                lossless: player.lossless
                 enableChangePosition: player.canSeek
                 onRequireChangePosition: (position) => player.setPosition(position)
                 onRequireUpdatePosition: () => player.updatePosition()

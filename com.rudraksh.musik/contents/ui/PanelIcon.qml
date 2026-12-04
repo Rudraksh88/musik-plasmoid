@@ -60,7 +60,7 @@ Item {
         smooth: true
         antialiasing: false
 
-        opacity: hoveredOnPlasmoid ? 0.55 : 0.4
+        opacity: hoveredOnPlasmoid ? 0.55 : 0.44
 
         layer.enabled: true
         layer.smooth: true

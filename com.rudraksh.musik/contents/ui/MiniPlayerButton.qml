@@ -54,7 +54,7 @@ Item {
         // smooth: true
         antialiasing: true
         opacity: !control.active ? 0.18
-                 : control.hoveredOnPlasmoid ? 0.45 : 0.35
+                 : control.hoveredOnPlasmoid ? 0.65 : 0.55
         Behavior on opacity {
             NumberAnimation { duration: 200 }
         }

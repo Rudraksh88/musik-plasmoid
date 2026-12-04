@@ -11,8 +11,10 @@ Item {
     property double songPosition: 0
     property double songLength: 0
     property bool playing: false
+    property bool lossless: false
     property alias enableChangePosition: customSlider.enabled
     property alias refreshInterval: timer.interval
+    property font timeFont
 
     // Custom properties
     property color trackColor: "#30FFFFFF"
@@ -27,6 +29,29 @@ Item {
     property int sliderPadding: 10
 
     property double lastSongLength: 0
+
+    readonly property font timeLabelFont: {
+        const fontProperties = {
+            family: timeFont.family,
+            features: { "tnum": 1 },
+            letterSpacing: timeFont.letterSpacing
+        }
+
+        if (timeFont.styleName) {
+            fontProperties.styleName = timeFont.styleName
+        } else {
+            fontProperties.weight = timeFont.weight
+            fontProperties.italic = timeFont.italic
+        }
+
+        if (timeFont.pixelSize > 0) {
+            fontProperties.pixelSize = timeFont.pixelSize
+        } else {
+            fontProperties.pointSize = timeFont.pointSize
+        }
+
+        return Qt.font(fontProperties)
+    }
 
     // Helper functions for color determination
     function getCurrentProgressColor() {
@@ -255,37 +280,51 @@ Item {
                 return KCoreAddons.Format.formatDuration(duration / 1000, durationFormatOption)
             }
 
+            readonly property real labelSlotWidth: Math.ceil(longestTimeMetrics.advanceWidth)
+
+            TextMetrics {
+                id: longestTimeMetrics
+                font: container.timeLabelFont
+                text: "-" + timeLabels.formatDuration(container.songLength)
+            }
+
             PlasmaComponents3.Label {
                 Layout.alignment: Qt.AlignLeft
+                Layout.minimumWidth: timeLabels.labelSlotWidth
+                Layout.preferredWidth: timeLabels.labelSlotWidth
+                Layout.maximumWidth: timeLabels.labelSlotWidth
+                horizontalAlignment: Text.AlignLeft
                 text: timeLabels.formatDuration(container.songPosition)
-                // font: Qt.font({
-                //     pointSize: 10.5,
-                //     features: { "tnum": 1 }
-                // })
-                font: Qt.font({
-                    pointSize: timeFont.pointSize,
-                    features: { "tnum": 1 },
-                    family: timeFont.family,
-                    weight: timeFont.weight,
-                    letterSpacing: timeFont.letterSpacing
-                })
+                font: container.timeLabelFont
                 opacity: 1
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: losslessBadge.height
+
+                Image {
+                    id: losslessBadge
+                    anchors.centerIn: parent
+                    width: 88
+                    // height: 18
+                    visible: container.lossless
+                    source: Qt.resolvedUrl("assets/lossless.svg")
+                    sourceSize: Qt.size(1052, 258)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                }
             }
 
             PlasmaComponents3.Label {
                 Layout.alignment: Qt.AlignRight
+                Layout.minimumWidth: timeLabels.labelSlotWidth
+                Layout.preferredWidth: timeLabels.labelSlotWidth
+                Layout.maximumWidth: timeLabels.labelSlotWidth
+                horizontalAlignment: Text.AlignRight
                 text: '-' + timeLabels.formatDuration(container.songLength - container.songPosition)
-                // font: Qt.font({
-                //     pointSize: 10.5,
-                //     features: { "tnum": 1 }
-                // })
-                font: Qt.font({
-                    pointSize: timeFont.pointSize,
-                    features: { "tnum": 1 },
-                    family: timeFont.family,
-                    weight: timeFont.weight,
-                    letterSpacing: timeFont.letterSpacing
-                })
+                font: container.timeLabelFont
                 color: "#A8FFFFFF"
                 opacity: 0.7
             }
