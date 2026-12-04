@@ -15,6 +15,7 @@ KCM.SimpleKCM {
     property alias cfg_appleMusicFullArt: appleMusicFullArt.checked
     property alias cfg_appleMusicDynamicBackdrop: appleMusicDynamicBackdrop.checked
     property alias cfg_appleMusicMusicWave: appleMusicMusicWave.checked
+    property alias cfg_appleMusicGlassRim: appleMusicGlassRim.checked
     property alias cfg_panelIcon: panelIcon.value
     property alias cfg_useAlbumCoverAsPanelIcon: useAlbumCoverAsPanelIcon.checked
     property alias cfg_useCustomPanelAppIconSize: useCustomPanelAppIconSize.checked
@@ -176,6 +177,12 @@ KCM.SimpleKCM {
         CheckBox {
             id: appleMusicMusicWave
             text: i18n("Fade dances to the music")
+            enabled: appleMusicStyle.checked && appleMusicFullArt.checked
+        }
+
+        CheckBox {
+            id: appleMusicGlassRim
+            text: i18n("Glass rim light over album art")
             enabled: appleMusicStyle.checked && appleMusicFullArt.checked
         }
 

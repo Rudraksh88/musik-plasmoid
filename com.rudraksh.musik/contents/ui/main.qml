@@ -1256,6 +1256,7 @@ PlasmoidItem {
                 artPalette: widget.artBackdropPalette
                 dynamicBackdrop: plasmoid.configuration.appleMusicDynamicBackdrop
                 musicWave: plasmoid.configuration.appleMusicMusicWave
+                glassRim: plasmoid.configuration.appleMusicGlassRim
                 textSwapDir: widget.textSwapDir
                 scrollingSpeed: plasmoid.configuration.textScrollingSpeed
                 onPreviousRequested: {

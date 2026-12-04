@@ -4,6 +4,7 @@ import QtQuick.Effects
 import Qt5Compat.GraphicalEffects
 import org.kde.kirigami as Kirigami
 import org.kde.ksvg as KSvg
+import org.kde.plasma.plasma5support as P5Support
 import org.kde.plasma.private.mpris as Mpris
 
 // Apple Music style full player. Replaces the classic full representation
@@ -30,10 +31,12 @@ import org.kde.plasma.private.mpris as Mpris
 // remaining rail, volume icons and the waveform.
 //
 // The item is meant to sit at -10 margins inside the full representation,
-// like the classic column, which puts it 0.5 px inside the Plasma frame's
-// outer edge. The card is inset a further `inset` px on every side, so the
-// frame's own border and highlight ring stays visible all the way round, and
-// its corners follow the frame's inner radius.
+// like the classic column, where its edges land exactly on the popup
+// window's edges (measured: the progress bar sits `pad` from the visible
+// edge on both sides). In full-art mode the content fills it, clipped to the
+// surface's shape (the squircle better_blur_dx gives popups, read from
+// kwinrc), and AmGlassEdge redraws the surface's outline and glass light on
+// top, since Plasma paints its own behind the content.
 Item {
     id: root
 
@@ -50,6 +53,8 @@ Item {
     // fade edge that rises and falls with the music.
     property bool dynamicBackdrop: true
     property bool musicWave: true
+    // Glass light (bell rim and glow) on the surface edge over full-bleed art.
+    property bool glassRim: true
     property int textSwapDir: 0
     property int scrollingSpeed: 3
 
@@ -58,18 +63,51 @@ Item {
 
     readonly property bool playing: media && media.playbackStatus === Mpris.PlaybackStatus.Playing
 
-    // ---- Frame fit
-    readonly property real inset: 2
+    // ---- Surface fit
+    // The card fills the item, and the item's edge is the window's edge.
+    readonly property real inset: 0
+    readonly property real surfaceOutset: 0
+    // Foreground offset, kept on whole pixels so text stays crisp.
+    readonly property real fgOffset: Math.ceil(inset)
+
+    // Surface shape. Zephyr's dialog frame (dialogs/background.svg) paints no
+    // body in its corners, so a popup's visible corner is better_blur_dx's
+    // squircle blur (MenuRadius, SquircleExponent), drawn here as a cubic
+    // corner. Without that effect's squircle popups: the theme's corner.
     KSvg.Svg {
         id: frameSvg
         imagePath: "dialogs/background"
     }
-    // The frame's corner element spans its outer radius (14 px in Zephyr);
-    // the card sits inset + 0.5 px inside that edge.
-    readonly property real frameRadius: {
+    readonly property real themeCornerRadius: {
         const corner = frameSvg.elementSize("topleft")
-        const outer = corner && corner.width > 0 ? corner.width : 14
-        return Math.max(0, outer - (inset + 0.5))
+        return corner && corner.width > 0 ? corner.width : 14
+    }
+    property bool surfaceSquircle: false
+    property real surfaceSquircleRadius: 16
+    property real surfaceSquircleExponent: 2.8465
+    readonly property real surfaceRadius: surfaceSquircle ? surfaceSquircleRadius : themeCornerRadius
+    // Cubic handle matching the superellipse: exponent = -ln2 / ln(0.5 + 0.375 k).
+    readonly property real surfaceHandle: surfaceSquircle
+        ? (Math.pow(2, -1 / Math.max(1.01, surfaceSquircleExponent)) - 0.5) / 0.375
+        : 0.5523
+
+    P5Support.DataSource {
+        id: kwinSurface
+        engine: "executable"
+        readonly property string group: "--file kwinrc --group Effect-better-blur-dx"
+        Component.onCompleted: connectSource("sh -c 'kreadconfig6 --file kwinrc --group Plugins --key better_blur_dxEnabled --default false; "
+            + "kreadconfig6 " + group + " --key MenuSquircle --default false; "
+            + "kreadconfig6 " + group + " --key MenuRadius --default 16; "
+            + "kreadconfig6 " + group + " --key SquircleExponent --default 2.8465'")
+        onNewData: (sourceName, data) => {
+            disconnectSource(sourceName)
+            const lines = String(data["stdout"] || "").trim().split("\n")
+            if (lines.length < 4)
+                return
+            root.surfaceSquircle = lines[0].trim() === "true" && lines[1].trim() === "true"
+            root.surfaceSquircleRadius = Number(lines[2]) > 0 ? Number(lines[2]) : 16
+            root.surfaceSquircleExponent = Number(lines[3]) > 1 ? Number(lines[3]) : 2.8465
+        }
     }
 
     // ---- Scale: 1 pt of the reference phone in card pixels.
@@ -263,13 +301,14 @@ Item {
             maskSource: Item {
                 width: stage.width
                 height: stage.height
-                Rectangle {
-                    x: root.inset
-                    y: root.inset
-                    width: root.cardWidth
-                    height: root.cardHeight
-                    radius: root.frameRadius
-                    antialiasing: true
+                AmSquircleShape {
+                    x: -root.surfaceOutset
+                    y: -root.surfaceOutset
+                    width: stage.width + 2 * root.surfaceOutset
+                    height: stage.height + 2 * root.surfaceOutset
+                    radius: root.surfaceRadius
+                    handle: root.surfaceHandle
+                    fillColor: "black"
                 }
             }
         }
@@ -497,6 +536,25 @@ Item {
 
     readonly property bool shaderBackdrop: dynamicBackdrop || musicWave
 
+    // Surface edge over the full-bleed art: outline always, glass light when
+    // enabled. Regular mode leaves the surface uncovered, so Plasma's shows.
+    // Fills the surface (window) rect: the outline band runs from its edge
+    // inwards, so the window never cuts any of it off.
+    AmGlassEdge {
+        x: -root.surfaceOutset
+        y: -root.surfaceOutset
+        width: root.width + 2 * root.surfaceOutset
+        height: root.height + 2 * root.surfaceOutset
+        radius: root.surfaceRadius
+        handle: root.surfaceHandle
+        light: root.glassRim
+        opacity: root.fullArt ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity {
+            NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
+        }
+    }
+
     AmSpectrum {
         id: spectrum
         active: root.fullArt && root.musicWave && root.playing && root.expanded
@@ -508,8 +566,8 @@ Item {
     // Title, artist and the waveform
     Item {
         id: header
-        x: root.inset + root.pad
-        y: root.inset + root.headerY
+        x: root.fgOffset + root.pad
+        y: root.fgOffset + root.headerY
         width: root.contentWidth
         height: root.headerHeight
 
@@ -571,8 +629,8 @@ Item {
 
     AmSlider {
         id: progress
-        x: root.inset + root.pad
-        y: root.inset + root.sliderY
+        x: root.fgOffset + root.pad
+        y: root.fgOffset + root.sliderY
         width: root.contentWidth
         height: root.sliderHeight
         thickness: root.railThickness
@@ -590,7 +648,7 @@ Item {
 
     Item {
         id: timesRow
-        x: root.inset + root.pad
+        x: root.fgOffset + root.pad
         y: progress.y + root.sliderHeight + root.timesGap
         width: root.contentWidth
         height: Math.max(elapsedLabel.implicitHeight, losslessBadge.height)
@@ -670,8 +728,8 @@ Item {
     // Transport
     Item {
         id: transport
-        x: root.inset + root.pad
-        y: root.inset + root.transportCenterY - height / 2
+        x: root.fgOffset + root.pad
+        y: root.fgOffset + root.transportCenterY - height / 2
         width: root.contentWidth
         height: root.buttonSize
 
@@ -725,8 +783,8 @@ Item {
     // Volume
     RowLayout {
         id: volumeRow
-        x: root.inset + root.pad
-        y: root.inset + root.volumeCenterY - height / 2
+        x: root.fgOffset + root.pad
+        y: root.fgOffset + root.volumeCenterY - height / 2
         width: root.contentWidth
         spacing: Math.round(12 * root.pt)
 

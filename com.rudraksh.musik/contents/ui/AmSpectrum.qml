@@ -69,7 +69,7 @@ Item {
             root._targets = next
             root.hasData = true
         }
-        onStatusChanged: if (status !== WebSocket.Open) root.hasData = false
+        onStatusChanged: if (socket.status !== WebSocket.Open) root.hasData = false
     }
 
     // While wanted but not connected: (re)spawn the backend and retry.
