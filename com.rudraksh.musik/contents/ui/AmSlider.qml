@@ -41,10 +41,33 @@ Item {
 
     property real dragValue: 0
     property bool holding: false
-    property real animatedValue: value
-    Behavior on animatedValue {
-        enabled: root.smoothFollow && !root.showingDrag
-        NumberAnimation { duration: 220; easing.type: Easing.Linear }
+    // Driven explicitly (not a Behavior on a binding): while the drag value is
+    // shown, every external update snaps straight in underneath it, so when
+    // the drag view ends there is nothing stale left to animate from. A
+    // Behavior here re-enabled itself mid-update (onValueChanged cleared
+    // `holding` first), flashing the old position for a frame and replaying
+    // the move from there.
+    property real animatedValue: 0
+    Component.onCompleted: animatedValue = value
+
+    NumberAnimation {
+        id: follow
+        target: root
+        property: "animatedValue"
+        duration: 220
+        easing.type: Easing.Linear
+    }
+
+    function followTo(target) {
+        if (!smoothFollow) {
+            follow.stop()
+            animatedValue = target
+            return
+        }
+        follow.stop()
+        follow.from = animatedValue
+        follow.to = target
+        follow.start()
     }
 
     // Live while dragging.
@@ -62,14 +85,28 @@ Item {
     implicitHeight: activeThickness * 2
 
     onValueChanged: {
-        if (holding && Math.abs(value - dragValue) < 0.02)
-            holding = false
+        if (showingDrag) {
+            follow.stop()
+            animatedValue = value
+            if (holding && Math.abs(value - dragValue) < 0.02)
+                holding = false
+        } else {
+            followTo(value)
+        }
     }
 
+    // The player never confirmed the dragged value (seek refused, or a slow
+    // reply): glide on from it to wherever the player is, rather than jump.
     Timer {
         id: holdTimer
         interval: 900
-        onTriggered: root.holding = false
+        onTriggered: {
+            if (!root.holding)
+                return
+            root.animatedValue = root.dragValue
+            root.holding = false
+            root.followTo(root.value)
+        }
     }
 
     // ---- Hover growth on a spring
@@ -148,7 +185,11 @@ Item {
 
     // Layers are padded so the stretch never reaches their edges.
     readonly property real layerMargin: Math.ceil(stretchDistance + 2)
-    readonly property real fillEdge: Math.round(layerMargin + trackX + fillWidth)
+    // Rounded so the split between fill and rail sits on a pixel. An empty
+    // fill doesn't split at all: rounding the bare track start (fractional
+    // while the rail stretches or rebounds) exposed up to half a pixel of the
+    // fill's rounded end as a dot.
+    readonly property real fillEdge: fillWidth > 0 ? Math.round(layerMargin + trackX + fillWidth) : 0
 
     // Remaining (inactive) part of the rail.
     AmVibrant {
