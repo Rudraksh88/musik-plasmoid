@@ -62,6 +62,7 @@ PlasmoidItem {
         id: player
         // Only these players may be shown (empty = any); see Player.qml.
         allowedSources: plasmoid.configuration.allowedSources
+        allowedSites: plasmoid.configuration.allowedSites
         onReadyChanged: {
             Plasmoid.status = player.ready ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.HiddenStatus
             console.debug(`Player ready changed: ${player.ready} -> plasmoid status changed: ${Plasmoid.status}`)

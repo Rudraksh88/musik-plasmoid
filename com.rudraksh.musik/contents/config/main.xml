@@ -239,6 +239,11 @@
         <entry name="allowedSources" type="StringList">
             <default></default>
         </entry>
+        <!-- Websites browser media may come from (page host, subdomains included);
+             empty = any website. -->
+        <entry name="allowedSites" type="StringList">
+            <default></default>
+        </entry>
         <entry name="maxSongWidthInPanel" type="string">
             <default>200</default>
         </entry>

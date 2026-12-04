@@ -27,22 +27,28 @@ KCM.SimpleKCM {
     property alias cfg_commandsInPanel: commandsInPanel.checked
     property alias cfg_maxSongWidthInPanel: maxSongWidthInPanel.value
     property var cfg_allowedSources: []
+    property var cfg_allowedSites: []
 
-    function addAllowedSource(name) {
-        const clean = String(name || "").trim()
-        if (!clean)
-            return
-        const list = [...(cfg_allowedSources || [])]
-        if (list.some(n => n.toLowerCase() === clean.toLowerCase()))
-            return
-        list.push(clean)
-        cfg_allowedSources = list
+    // Adds `text` to a copy of `list` unless already present (case-insensitive).
+    function withAdded(list, text) {
+        const clean = String(text || "").trim()
+        const copy = [...(list || [])]
+        if (clean && !copy.some(n => n.toLowerCase() === clean.toLowerCase()))
+            copy.push(clean)
+        return copy
     }
-
-    function removeAllowedSource(index) {
-        const list = [...(cfg_allowedSources || [])]
-        list.splice(index, 1)
-        cfg_allowedSources = list
+    function withRemoved(list, index) {
+        const copy = [...(list || [])]
+        copy.splice(index, 1)
+        return copy
+    }
+    // A website entry is kept as a bare host: pasted URLs lose their scheme,
+    // path and a leading "www.".
+    function cleanSite(text) {
+        let s = String(text || "").toLowerCase().trim()
+        s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
+        s = s.split(/[\/?#]/)[0].split(":")[0]
+        return s.replace(/^www\./, "")
     }
 
     // Open MPRIS players, offered as suggestions when adding a source.
@@ -296,65 +302,32 @@ KCM.SimpleKCM {
             Kirigami.FormData.label: "Sources"
         }
 
-        ColumnLayout {
+        SourceListEditor {
+            id: playersEditor
             Kirigami.FormData.label: i18n("Allowed players:")
-            spacing: Kirigami.Units.smallSpacing
-
-            Label {
-                visible: !configPage.cfg_allowedSources || configPage.cfg_allowedSources.length === 0
-                text: i18n("Any player (the list is empty)")
-                opacity: 0.7
+            entries: configPage.cfg_allowedSources
+            suggestions: openPlayers.names()
+            emptyText: i18n("Any player (the list is empty)")
+            hint: i18n("Only these players are shown, and only their own audio drives the visualizer, so other sound is ignored. Match by desktop file or player name, e.g. spotify, org.fooyin.fooyin, brave-browser. Among allowed players the widget switches to the one you last resumed.")
+            onAdded: (text) => configPage.cfg_allowedSources = configPage.withAdded(configPage.cfg_allowedSources, text)
+            onRemoved: (index) => configPage.cfg_allowedSources = configPage.withRemoved(configPage.cfg_allowedSources, index)
+            // Refresh the suggestions when players come and go.
+            Connections {
+                target: openPlayers
+                function onRowsInserted() { playersEditor.suggestions = openPlayers.names() }
+                function onRowsRemoved() { playersEditor.suggestions = openPlayers.names() }
             }
+        }
 
-            Repeater {
-                model: configPage.cfg_allowedSources
-
-                RowLayout {
-                    required property string modelData
-                    required property int index
-
-                    Label {
-                        text: modelData
-                        Layout.preferredWidth: Kirigami.Units.gridUnit * 12
-                        elide: Text.ElideRight
-                    }
-                    ToolButton {
-                        icon.name: "list-remove"
-                        display: AbstractButton.IconOnly
-                        text: i18n("Remove")
-                        onClicked: configPage.removeAllowedSource(index)
-                    }
-                }
-            }
-
-            RowLayout {
-                ComboBox {
-                    id: newSource
-                    editable: true
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 12
-                    model: openPlayers.names()
-                    onAccepted: configPage.addAllowedSource(editText)
-                    // Refresh the suggestions when players come and go.
-                    Connections {
-                        target: openPlayers
-                        function onRowsInserted() { newSource.model = openPlayers.names() }
-                        function onRowsRemoved() { newSource.model = openPlayers.names() }
-                    }
-                }
-                Button {
-                    text: i18n("Add")
-                    icon.name: "list-add"
-                    onClicked: configPage.addAllowedSource(newSource.editText)
-                }
-            }
-
-            Label {
-                Layout.maximumWidth: Kirigami.Units.gridUnit * 22
-                wrapMode: Text.WordWrap
-                opacity: 0.7
-                font: Kirigami.Theme.smallFont
-                text: i18n("Only these players are shown, and only their own audio drives the visualizer, so other sound such as a browser tab playing in the background is ignored. Match by desktop file or player name, e.g. spotify, org.fooyin.fooyin, firefox. Among allowed players the widget switches to the one you last resumed.")
-            }
+        SourceListEditor {
+            Kirigami.FormData.label: i18n("Allowed websites:")
+            entries: configPage.cfg_allowedSites
+            suggestions: ["music.youtube.com", "open.spotify.com", "soundcloud.com", "music.apple.com",
+                          "tidal.com", "deezer.com", "bandcamp.com"]
+            emptyText: i18n("Any website (the list is empty)")
+            hint: i18n("Browser media (through Plasma Browser Integration) is shown only from these sites; a background tab on any other site is ignored. youtube.com also covers its subdomains. If an allowed site and another tab play at the same moment, the visualizer may still pick up the other tab, as browsers don't tag their audio by tab.")
+            onAdded: (text) => configPage.cfg_allowedSites = configPage.withAdded(configPage.cfg_allowedSites, configPage.cleanSite(text))
+            onRemoved: (index) => configPage.cfg_allowedSites = configPage.withRemoved(configPage.cfg_allowedSites, index)
         }
 
         Kirigami.Separator {

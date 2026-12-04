@@ -21,6 +21,13 @@ QtObject {
     // Nothing here writes back to the configuration.
     property var allowedSources: []
 
+    // allowedSites narrows browser media (Plasma Browser Integration players,
+    // or any player whose track URL is a web page) to these websites, matched
+    // on the page's host ("music.youtube.com", or "youtube.com" for all of
+    // its subdomains). Empty: any website. Page URLs come from
+    // scripts/mpris_metadata.py, as Plasma's model doesn't expose them.
+    property var allowedSites: []
+
     property var mpris2Model: Mpris.Mpris2Model {
         onRowsInserted: (parent, first, last) => {
             for (let i = first; i <= last; i++) {
@@ -41,6 +48,71 @@ QtObject {
     }
 
     onAllowedSourcesChanged: ensureValidCurrent()
+    onAllowedSitesChanged: {
+        refreshPageUrls()
+        ensureValidCurrent()
+    }
+
+    // ---- Websites
+    property var _pageUrls: ({})        // urlKey -> page URL, per player
+    property var _pendingResume: []     // players whose resume waited on a URL
+    property string _urlSignature: ""
+
+    function urlKey(desktopEntry, identity) {
+        return normalizeName(desktopEntry) + "|" + normalizeName(identity)
+    }
+    function pageUrlOf(player) {
+        return player ? (_pageUrls[urlKey(player.desktopEntry, player.identity)] || "") : ""
+    }
+    function normalizeSite(site) {
+        let s = String(site || "").toLowerCase().trim()
+        s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
+        s = s.split(/[\/?#]/)[0].split(":")[0]
+        return s.replace(/^www\./, "")
+    }
+    readonly property var siteList: (allowedSites || []).map(normalizeSite).filter(s => s)
+    function isBrowserMedia(player) {
+        return (player.kdePid || 0) > 0 || /^https?:/i.test(pageUrlOf(player))
+    }
+    function siteAllowed(player) {
+        if (siteList.length === 0 || !isBrowserMedia(player))
+            return true
+        const host = normalizeSite(pageUrlOf(player))
+        if (!host)
+            return false    // page not known yet: wait rather than let it in
+        return siteList.some(site => host === site || host.endsWith("." + site))
+    }
+
+    // Re-query page URLs when any player's title or state changes (only
+    // while a website list is set).
+    function refreshPageUrls() {
+        if (siteList.length === 0)
+            return
+        const signature = playerRows().map(r => [r.player.identity, r.player.track,
+                                                 r.player.playbackStatus].join("\u0001")).join("\u0002")
+        if (signature === _urlSignature)
+            return
+        _urlSignature = signature
+        metadataRefreshTimer.restart()
+    }
+
+    function applyPageUrls(players) {
+        const urls = {}
+        for (const candidate of players)
+            urls[urlKey(candidate.desktopEntry, candidate.identity)] = candidate.url || ""
+        _pageUrls = urls
+        // A resume that was blocked only because its page wasn't known yet.
+        const pending = _pendingResume
+        _pendingResume = []
+        for (const r of playerRows()) {
+            if (pending.indexOf(String(r.player)) >= 0
+                    && r.player.playbackStatus === Mpris.PlaybackStatus.Playing && isAllowed(r.player)) {
+                switchToPlayer(r.player)
+                break
+            }
+        }
+        ensureValidCurrent()
+    }
 
     function normalizeName(name) {
         let s = String(name || "").toLowerCase().trim()
@@ -68,26 +140,31 @@ QtObject {
         if (!player)
             return false
         const list = (allowedSources || []).map(normalizeName).filter(n => n)
-        if (list.length === 0 || list.indexOf("any") >= 0)
-            return true
-        const names = namesOf(player)
-        return list.some(n => names.indexOf(n) >= 0)
+        if (list.length > 0 && list.indexOf("any") < 0) {
+            const names = namesOf(player)
+            if (!list.some(n => names.indexOf(n) >= 0))
+                return false
+        }
+        return siteAllowed(player)
     }
 
     function containerAt(i) {
         return mpris2Model.data(mpris2Model.index(i, 0), Qt.UserRole + 1)
     }
 
-    // The real player rows. Row 0 is Plasma's multiplexer, which hands out the
-    // same container object as whichever player Plasma considers active, so a
-    // container seen at a later row wins over its multiplexer alias.
+    // The real player rows. Whenever players exist, row 0 is Plasma's
+    // multiplexer: it hands out whichever container Plasma considers active,
+    // which can be one Plasma otherwise hides (a browser's native MPRIS player
+    // shadowed by Plasma Browser Integration, carrying no page URL). So it is
+    // skipped, and any container repeated across rows is listed once.
     function playerRows() {
         const rows = []
         const count = mpris2Model.rowCount()
-        for (let i = count - 1; i >= 0; i--) {
+        const first = count >= 2 ? 1 : 0
+        for (let i = first; i < count; i++) {
             const p = containerAt(i)
             if (p && !rows.some(r => r.player === p))
-                rows.unshift({ index: i, player: p })
+                rows.push({ index: i, player: p })
         }
         return rows
     }
@@ -131,9 +208,14 @@ QtObject {
             const now = r.player.playbackStatus
             _lastStatus[key] = now
             if (_seeded && previous !== undefined && previous !== Mpris.PlaybackStatus.Playing
-                    && now === Mpris.PlaybackStatus.Playing && isAllowed(r.player))
-                switchToPlayer(r.player)
+                    && now === Mpris.PlaybackStatus.Playing) {
+                if (isAllowed(r.player))
+                    switchToPlayer(r.player)
+                else if (siteList.length > 0 && isBrowserMedia(r.player))
+                    _pendingResume = _pendingResume.concat([key])   // its page may have just changed
+            }
         }
+        refreshPageUrls()
         ensureValidCurrent()
     }
 
@@ -147,6 +229,7 @@ QtObject {
             for (const r of root.playerRows())
                 root._lastStatus[String(r.player)] = r.player.playbackStatus
             root._seeded = true
+            root.refreshPageUrls()
             root.ensureValidCurrent()
         }
     }
@@ -162,7 +245,11 @@ QtObject {
     readonly property bool ready: mpris2Model.currentPlayer ? isAllowed(mpris2Model.currentPlayer) : false
 
     // For the visualizer: find this player's own audio stream by its process.
-    readonly property int pid: ready ? (mpris2Model.currentPlayer.instancePid || 0) : 0
+    // Browser media from Plasma Browser Integration is registered by its
+    // helper process; kdePid is the browser itself, which plays the audio.
+    readonly property int pid: ready ? ((mpris2Model.currentPlayer.kdePid || 0) > 0
+                                        ? mpris2Model.currentPlayer.kdePid
+                                        : (mpris2Model.currentPlayer.instancePid || 0)) : 0
     readonly property var names: ready ? namesOf(mpris2Model.currentPlayer) : []
     readonly property string identity: ready ? mpris2Model.currentPlayer.identity : ""
 
@@ -364,7 +451,9 @@ QtObject {
             }
 
             try {
-                root.applyFormatMetadata(JSON.parse(data["stdout"]))
+                const players = JSON.parse(data["stdout"])
+                root.applyPageUrls(players)
+                root.applyFormatMetadata(players)
             } catch (error) {
                 console.warn("Could not parse MPRIS format metadata:", error)
                 root.clearFormatMetadata()
