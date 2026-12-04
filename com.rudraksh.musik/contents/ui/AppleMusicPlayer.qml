@@ -456,6 +456,9 @@ Item {
                         // Full bleed settles in from slightly larger, so the swap
                         // never exposes the edges.
                         swapScaleFrom: root.fullArt ? 1.04 : 0.94
+                        // Never partly transparent mid-swap: the blurred
+                        // extension below would show the art's hard bottom edge.
+                        overlapSwap: true
                     }
                 }
 

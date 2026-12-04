@@ -16,6 +16,11 @@ Item {
     property int fillMode: Image.PreserveAspectFit
     // Scale the incoming art grows/shrinks from during a swap.
     property real swapScaleFrom: 0.94
+    // Fade the incoming art in on top of the outgoing one, which stays fully
+    // opaque until the swap ends, so the cover is never partly transparent
+    // mid-swap (anything layered on it, like a blurred copy, would show
+    // through). Off: the classic crossfade, both images fading at once.
+    property bool overlapSwap: false
 
     readonly property url _target: (source && String(source).length) ? source : fallback
 
@@ -54,9 +59,14 @@ Item {
         var front = _frontIsA ? imgA : imgB
         back.scale = root.swapScaleFrom
         back.opacity = 0
+        if (root.overlapSwap) {
+            back.z = 1
+            front.z = 0
+        }
         fadeIn.target = back
         zoomIn.target = back
         fadeOut.target = front
+        fadeOut.to = root.overlapSwap ? 1 : 0
         crossfade.restart()
     }
 
