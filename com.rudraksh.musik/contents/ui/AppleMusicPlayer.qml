@@ -737,7 +737,112 @@ Item {
 
         Item {
             id: losslessBadge
-            visible: root.media ? root.media.lossless : false
+
+            // Stays up across lossless -> lossless song changes. Appearing,
+            // icon + label rise out of blur (animate-text "focus-blur-resolve")
+            // while the pill wipes in upward, blurred, alongside them; leaving,
+            // both carry on upward and out.
+            readonly property bool wanted: root.media ? root.media.lossless : false
+            property bool shown: false
+            // Animated: the pill's wipe (0 = not yet in from below, 1 = whole,
+            // 2 = gone out the top) and blur, and the icon + label reveal.
+            property real wipe: 0
+            property real fillBlur: 0
+            property real inkOpacity: 0
+            property real inkY: 0
+            property real inkBlur: 0
+            property real inkScale: 1
+
+            visible: (wipe > 0 && wipe < 2) || inkOpacity > 0
+
+            function show() {
+                if (shown)
+                    return
+                shown = true
+                badgeExit.stop()
+                if (inkOpacity === 0) {
+                    wipe = 0
+                    fillBlur = 1
+                    inkY = Math.round(6 * root.pt)
+                    inkBlur = 1
+                    inkScale = 1.01
+                }
+                badgeEnter.restart()
+            }
+
+            function hide() {
+                if (!shown)
+                    return
+                shown = false
+                badgeEnter.stop()
+                badgeExit.restart()
+            }
+
+            onWantedChanged: wanted ? show() : hide()
+            Component.onCompleted: {
+                if (wanted) {           // already lossless on load: no flourish
+                    shown = true
+                    wipe = 1
+                    inkOpacity = 1
+                }
+            }
+
+            ParallelAnimation {
+                id: badgeEnter
+                NumberAnimation {
+                    target: losslessBadge; property: "wipe"; to: 1; duration: 760
+                    easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1]
+                }
+                // Gentler than the label's curve, so the pill stays soft
+                // through the wipe instead of sharpening at its start.
+                NumberAnimation {
+                    target: losslessBadge; property: "fillBlur"; to: 0; duration: 760
+                    easing.type: Easing.OutQuad
+                }
+                NumberAnimation {
+                    target: losslessBadge; property: "inkOpacity"; to: 1; duration: 760
+                    easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1]
+                }
+                NumberAnimation {
+                    target: losslessBadge; property: "inkY"; to: 0; duration: 760
+                    easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1]
+                }
+                NumberAnimation {
+                    target: losslessBadge; property: "inkBlur"; to: 0; duration: 760
+                    easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1]
+                }
+                NumberAnimation {
+                    target: losslessBadge; property: "inkScale"; to: 1; duration: 760
+                    easing.type: Easing.Bezier; easing.bezierCurve: [0.22, 1, 0.36, 1, 1, 1]
+                }
+            }
+
+            // Spec exit motion, but eased out: its ease-in curve barely moves
+            // for the first half, which reads as lag on a song change.
+            ParallelAnimation {
+                id: badgeExit
+                NumberAnimation {
+                    target: losslessBadge; property: "wipe"; to: 2; duration: 520
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    target: losslessBadge; property: "fillBlur"; to: 1; duration: 520
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    target: losslessBadge; property: "inkOpacity"; to: 0; duration: 520
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    target: losslessBadge; property: "inkY"; to: -Math.round(4 * root.pt); duration: 520
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    target: losslessBadge; property: "inkBlur"; to: 0.7; duration: 520
+                    easing.type: Easing.OutCubic
+                }
+            }
+
             width: root.snapLength(badgeRow.implicitWidth + Math.round(14 * root.pt))
             height: root.snapLength(Math.round(20 * root.pt))
             // Centred, then snapped to device pixels so all four rounded
@@ -745,16 +850,62 @@ Item {
             x: root.snapX(timesRow.x + (timesRow.width - width) / 2) - timesRow.x
             y: root.snapY(timesRow.y + (timesRow.height - height) / 2) - timesRow.y
 
-            AmVibrant {
-                id: badgeFill
+            // Blur + wipe pass only while revealing or leaving. Wiped first,
+            // then blurred as a whole: blurring a flat pill only shows at its
+            // edges, so the blur has to soften the wipe edge and spill past
+            // the pill rather than be masked off with it.
+            Item {
                 anchors.fill: parent
-                level: "secondary"
-                emphasis: 0.3
+                layer.enabled: badgeEnter.running || badgeExit.running
+                layer.effect: MultiEffect {
+                    blurEnabled: true
+                    blurMax: Math.round(24 * root.pt)
+                    blur: losslessBadge.fillBlur
+                }
+
+                Item {
+                    anchors.fill: parent
+                    layer.enabled: badgeEnter.running || badgeExit.running
+                    layer.effect: MultiEffect {
+                        maskEnabled: true
+                        maskSource: badgeWipe
+                    }
+
+                    AmVibrant {
+                        id: badgeFill
+                        anchors.fill: parent
+                        level: "secondary"
+                        emphasis: 0.3
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: Math.round(4 * root.pt)
+                            color: badgeFill.ink
+                        }
+                    }
+                }
+            }
+
+            // Soft-edged band sliding up through the pill: in from below on
+            // entry, on up and out of the top on exit.
+            Item {
+                id: badgeWipe
+                anchors.fill: parent
+                visible: false
+                layer.enabled: true
 
                 Rectangle {
-                    anchors.fill: parent
-                    radius: Math.round(4 * root.pt)
-                    color: badgeFill.ink
+                    id: band
+                    readonly property real edge: Math.round(parent.height * 0.6)
+                    width: parent.width
+                    height: parent.height + 2 * edge
+                    y: parent.height - losslessBadge.wipe * (parent.height + edge)
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: "transparent" }
+                        GradientStop { position: band.edge / band.height; color: "white" }
+                        GradientStop { position: 1 - band.edge / band.height; color: "white" }
+                        GradientStop { position: 1; color: "transparent" }
+                    }
                 }
             }
 
@@ -762,6 +913,17 @@ Item {
                 id: badgeRow
                 anchors.centerIn: parent
                 spacing: Math.round(4 * root.pt)
+                opacity: losslessBadge.inkOpacity
+                scale: losslessBadge.inkScale
+                transform: Translate { y: losslessBadge.inkY }
+
+                // Blur pass only while revealing or leaving.
+                layer.enabled: badgeEnter.running || badgeExit.running
+                layer.effect: MultiEffect {
+                    blurEnabled: true
+                    blurMax: Math.round(12 * root.pt)
+                    blur: losslessBadge.inkBlur
+                }
 
                 AmVibrant {
                     id: badgeGlyph

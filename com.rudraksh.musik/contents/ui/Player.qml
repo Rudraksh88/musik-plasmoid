@@ -394,22 +394,26 @@ QtObject {
         audioBitrate = Number(bestMatch.audioBitrate) || 0
     }
 
-    function scheduleMetadataRefresh() {
-        clearFormatMetadata()
+    // Song changes keep the previous format until the new one is read, so the
+    // Lossless badge does not blink off between two lossless songs. A player
+    // change clears it at once: that format belongs to another source.
+    function scheduleMetadataRefresh(clear) {
+        if (clear || !ready || !title)
+            clearFormatMetadata()
         if (!ready || !title) {
             return
         }
         metadataRefreshTimer.restart()
     }
 
-    onTitleChanged: scheduleMetadataRefresh()
-    onReadyChanged: scheduleMetadataRefresh()
+    onTitleChanged: scheduleMetadataRefresh(false)
+    onReadyChanged: scheduleMetadataRefresh(true)
 
     property var currentPlayerConnections: Connections {
         target: root.mpris2Model.currentPlayer
 
         function onMetadataChanged() {
-            root.scheduleMetadataRefresh()
+            root.scheduleMetadataRefresh(false)
         }
     }
 
@@ -417,13 +421,13 @@ QtObject {
         target: root.mpris2Model
 
         function onCurrentPlayerChanged() {
-            root.scheduleMetadataRefresh()
+            root.scheduleMetadataRefresh(true)
         }
     }
 
     property var metadataRefreshTimer: Timer {
         id: metadataRefreshTimer
-        interval: 80
+        interval: 20  // just coalesces the title + metadata signals of one change
         repeat: false
         onTriggered: metadataSource.query()
     }
