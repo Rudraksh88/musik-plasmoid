@@ -610,11 +610,24 @@ Item {
         radius: root.surfaceRadius
         handle: root.surfaceHandle
         light: root.glassRim
+        tintSource: glassTint
         opacity: root.fullArt ? 1 : 0
         visible: opacity > 0
         Behavior on opacity {
             NumberAnimation { duration: 450; easing.type: Easing.OutCubic }
         }
+    }
+
+    // What the glass light sits on, small and mipmapped: the light takes its
+    // hue. Cheap, as stage's own layers are reused, not redrawn.
+    ShaderEffectSource {
+        id: glassTint
+        sourceItem: (root.fullArt || root.morphing) && root.glassRim ? stage : null
+        textureSize: Qt.size(Math.max(1, Math.ceil(stage.width / 4)),
+                             Math.max(1, Math.ceil(stage.height / 4)))
+        mipmap: true
+        smooth: true
+        visible: false
     }
 
     AmSpectrum {

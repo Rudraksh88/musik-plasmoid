@@ -20,14 +20,25 @@ ShaderEffect {
     property bool light: true
 
     // Plate.qml defaults (the dock Grid's glass values x rimIntensity).
-    property real rimIntensity: 0.65
+    // Full strength here (Plate.qml uses 0.65): over album art the light
+    // read too faint.
+    property real rimIntensity: 1.0
     property real rimDepthPx: 1.0
     property real rimLightLevel: 0.328
     property real glowDepthPx: 30.7
-    property real glowLightLevel: 0.04
+    property real glowLightLevel: 0.05
     property color outline: Qt.rgba(0, 0, 0, 0.38)
     property real outlineCenterStrength: 0.45
     property real outlineCornerReach: 0.3
+    // Top and bottom light where the corners begin, and at mid-edge. The
+    // dock's 0.70 / 1 reads as a flat line here; this shows the bell.
+    property real bellEnds: 0.45
+    property real bellPeak: 1.15
+    // The light takes the hue of what it sits on (0: plain white light).
+    // tintSource: a small, mipmapped copy of the content under this rect.
+    property var tintSource
+    property real vibrancy: 0.75
+    property real tintSaturation: 1.3
 
     // Shader uniforms
     readonly property size itemSize: Qt.size(width, height)

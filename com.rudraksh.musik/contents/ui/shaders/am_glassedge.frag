@@ -16,8 +16,11 @@
 //   qsb --glsl "100 es,120,150" --hlsl 50 --msl 12 -o am_glassedge.frag.qsb am_glassedge.frag
 //
 // The surfboard dock's glass edge on the card, after Rex's glass: the top and
-// bottom light swells to the middle of the edge in a cosine bell (0.70 at the
-// ends), a rim runs down the sides fading out at mid-height, and a glow under
+// bottom light swells to the middle of the edge in a cosine bell (bellEnds
+// where the corners begin to bellPeak mid-edge; the dock's 0.70 to 1 read
+// flat here, so this file departs from bellrim.frag there, and in evening the
+// light out round the corners), a rim runs down the sides
+// fading out at mid-height, and a glow under
 // the rim falls off exponentially. It evaluates per fragment what the dock's
 // Grid painter (svelte-dock stacks/native/tooltippaint.cpp, paintBellLight)
 // paints, with the helpers of its header pill shader (glassblob.frag). The
@@ -57,9 +60,17 @@ layout(std140, binding = 0) uniform buf {
     float outlineWidth;
     float outlineCenter;    // centre strength as a fraction of the sides'
     float outlineSideStop;  // where the side strength has eased to the centre's
+    float bellEnds;         // the bell's level where the corners begin
+    float bellPeak;         // and at mid-edge
+    float vibrancy;         // 0: white light, 1: the hue of what is beneath
+    float tintSaturation;   // saturation boost of that hue
 };
+// A small, mipmapped copy of the content under the edge (same rect).
+layout(binding = 1) uniform sampler2D tintSource;
 
-const float kBellEnds = 0.70;
+// The bell's level at the sides in the dock's painter: the side rim keeps
+// it, so a deeper bell (bellEnds) dims only the top and bottom light.
+const float kSideBell = 0.70;
 const float kSideRim = 0.35;
 const float kGlowFalloff = 2.5;
 
@@ -111,8 +122,12 @@ float coverage(float distance) {
     return distance < 0.0 ? 1.0 - tail : tail;
 }
 
-float bell(float t) {
-    return (1.0 + kBellEnds) * 0.5 + (1.0 - kBellEnds) * 0.5 * cos(6.28318530718 * (clamp(t, 0.0, 1.0) - 0.5));
+// Across the straight part of the edge only, so the fade lands on bellEnds
+// right where the corner begins rather than flattening out before it.
+float bell(float x) {
+    float r = clamp(cornerRadius, 0.0, 0.5 * itemSize.x);
+    float t = clamp((x - r) / max(itemSize.x - 2.0 * r, 1.0), 0.0, 1.0);
+    return (bellPeak + bellEnds) * 0.5 + (bellPeak - bellEnds) * 0.5 * cos(6.28318530718 * (t - 0.5));
 }
 
 float glowFalloff(float u) {
@@ -175,23 +190,52 @@ float dither(vec2 pixel) {
     return hash12(pixel) + hash12(pixel + vec2(17.0, 59.0)) - 1.0;
 }
 
+// The light's colour: the hue under this point at full brightness, so the
+// light picks up what it sits on instead of washing it toward white. Near
+// black has no hue to speak of, and stays white.
+vec3 lightColour(vec4 under) {
+    if (vibrancy <= 0.0 || under.a < 0.001) return vec3(1.0);
+    vec3 c = under.rgb / under.a;
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = max(mix(vec3(luma), c, tintSaturation), 0.0);
+    float top = max(max(c.r, c.g), c.b);
+    if (top <= 0.0) return vec3(1.0);
+    float weight = vibrancy * smoothstep(0.02, 0.12, top);
+    vec3 hue = c / top;
+    // A saturated hue adds far less light than white; give back half of the
+    // difference so the tinted rim reads as strong, only coloured.
+    float hueLuma = dot(hue, vec3(0.2126, 0.7152, 0.0722));
+    hue *= mix(1.0, 1.0 / max(hueLuma, 0.3), 0.5);
+    return mix(vec3(1.0), hue, weight);
+}
+
 void main() {
     vec2 p = qt_TexCoord0 * itemSize;
+    // Sampled first, in uniform control flow (implicit LOD), and biased up
+    // the mip chain so the hue is an average, not the art's fine detail.
+    vec4 under = texture(tintSource, qt_TexCoord0, 2.5);
     float depth = depthAt(p);
     // Derivatives first, while every fragment of the quad is still running.
     float inside = coverage(innerEdge - depth);
     float unit = length(vec2(dFdx(p.x), dFdy(p.x)));
+    // How tightly the contours pack, 1 on the straight edges. They keep the
+    // corner radius and only move inwards, so round a corner they spread
+    // (about 1/sqrt(2) apart at 45 degrees) and the light there runs thicker;
+    // scaling by this keeps its total across the edge the same all round.
+    float packing = clamp(length(vec2(dFdx(depth), dFdy(depth))) / max(unit, 0.0001), 0.0, 1.0);
     float height = max(itemSize.y, 1.0);
     float lit = 0.0;
     if (inside > 0.0 && depth < innerEdge + max(rimDepth, glowDepth) + 2.0) {
         float t = clamp(p.y / height, 0.0, 1.0);
-        float rimRow = max(verticalMask(p.y, height, rimDepth), kSideRim * abs(2.0 * t - 1.0));
-        lit = (bellGlow(depth) * verticalMask(p.y, height, glowDepth) + bellRimLight(depth, unit) * rimRow)
-            * bell(p.x / max(itemSize.x, 1.0)) * inside * qt_Opacity;
+        float across = bell(p.x);
+        float rimRow = max(verticalMask(p.y, height, rimDepth) * across,
+                           kSideRim * abs(2.0 * t - 1.0) * kSideBell);
+        lit = (bellGlow(depth) * verticalMask(p.y, height, glowDepth) * across
+               + bellRimLight(depth, unit) * rimRow) * packing * inside * qt_Opacity;
     }
-    float v = 0.0;
+    vec3 v = vec3(0.0);
     if (lit > 0.0)
-        v = max(floor(lit * 255.0 + dither(gl_FragCoord.xy) + 0.5), 0.0) / 255.0;
+        v = max(floor(lit * lightColour(under) * 255.0 + dither(gl_FragCoord.xy) + 0.5), 0.0) / 255.0;
 
     // Outline band: covered between depth 0 and outlineWidth.
     float band = clamp(coverage(depth - outlineWidth) - coverage(depth), 0.0, 1.0);
@@ -201,5 +245,5 @@ void main() {
     vec4 line = outlineColor * (band * strength * qt_Opacity);
 
     // Light added on top of the outline (both inside this one fragment).
-    fragColor = vec4(line.rgb + vec3(v), line.a + (additive > 0.5 ? 0.0 : v));
+    fragColor = vec4(line.rgb + v, line.a + (additive > 0.5 ? 0.0 : max(max(v.r, v.g), v.b)));
 }
