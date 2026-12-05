@@ -7,6 +7,10 @@ import Qt5Compat.GraphicalEffects
 //
 // Motion: opacity crossfade + scale 0.94 -> 1, easing cubic-bezier(0.22,1,0.36,1)
 // (same focus-pull family as the song-title reveal, for a cohesive swap).
+//
+// Art that looks the same as what is on screen cuts over without the swap,
+// even under a new url: some players (fooyin) write a fresh cover file for
+// every track, so songs from one album arrive with different urls.
 Item {
     id: root
 
@@ -28,14 +32,40 @@ Item {
     property bool _frontIsA: true
     property bool _pending: false
     property bool _primed: false
+    // The art on screen, or the art fading in to replace it.
+    property string _shown: ""
 
-    on_TargetChanged: if (_primed) _begin()
+    on_TargetChanged: if (_primed) _retarget()
     Component.onCompleted: {
         imgA.source = _target
         imgA.opacity = 1
         imgB.opacity = 0
         _frontIsA = true
+        _shown = String(_target)
+        printer.loadImage(_target)
         _primed = true
+    }
+
+    // Players often drop the art for a moment on song change, then send the
+    // same art back (next song on the same album). Hold the empty state
+    // briefly so that blip never swaps the cover out and in again.
+    Timer {
+        id: fallbackHold
+        interval: 400
+        onTriggered: root._begin()
+    }
+
+    function _retarget() {
+        fallbackHold.stop()
+        if (String(_target) === _shown) {
+            // Same art as on screen: drop any half-loaded swap, nothing to animate.
+            _pending = false
+            return
+        }
+        if (String(_target) === String(fallback))
+            fallbackHold.restart()
+        else
+            _begin()
     }
 
     // Load the new art into the back image; reveal once it has decoded.
@@ -45,9 +75,22 @@ Item {
         var front = _frontIsA ? imgA : imgB
         front.opacity = 1            // normalise in case a swap was mid-flight
         back.opacity = 0
+        _shown = String(front.source)
+        // The back image's old art is off screen for good: free its copy.
+        var old = String(back.source)
+        if (old.length && old !== _shown && old !== String(_target))
+            printer.unloadImage(old)
+        back.artPrint = null
         back.source = _target
+        printer.loadImage(_target)
         _pending = true
-        if (back.status === Image.Ready)
+        _tryReveal()
+    }
+
+    // Reveal once the back image has decoded and the printer holds the art.
+    function _tryReveal() {
+        var back = _frontIsA ? imgB : imgA
+        if (_pending && back.status === Image.Ready && !printer.isImageLoading(back.source))
             _reveal()
     }
 
@@ -57,6 +100,19 @@ Item {
         _pending = false
         var back = _frontIsA ? imgB : imgA
         var front = _frontIsA ? imgA : imgB
+        _shown = String(back.source)
+        back.artPrint = _print(back.source)
+        if (!front.artPrint)
+            front.artPrint = _print(front.source)
+        if (_samePicture(back.artPrint, front.artPrint)) {
+            // Same picture as on screen: cut over invisibly, no swap.
+            back.scale = 1
+            back.opacity = 1
+            front.opacity = 0
+            front.scale = 1
+            _frontIsA = !_frontIsA
+            return
+        }
         back.scale = root.swapScaleFrom
         back.opacity = 0
         if (root.overlapSwap) {
@@ -70,17 +126,54 @@ Item {
         crossfade.restart()
     }
 
+    // Tiny downscaled copy of an art's pixels, to tell whether two covers
+    // are the same picture. The printer keeps its own copy of each art on
+    // screen, so this still works after a player deletes the old cover file.
+    function _print(url) {
+        if (!printer.available || !printer.isImageLoaded(url))
+            return null
+        var ctx = printer.getContext("2d")
+        ctx.clearRect(0, 0, printer.width, printer.height)
+        ctx.drawImage(url, 0, 0, printer.width, printer.height)
+        var data = ctx.getImageData(0, 0, printer.width, printer.height).data
+        var out = new Array(data.length)
+        for (var i = 0; i < data.length; i++)
+            out[i] = data[i]
+        return out
+    }
+
+    // Mean per-channel difference: 0 for the same file, ~1-2 for the same
+    // cover re-encoded, tens for different covers.
+    function _samePicture(a, b) {
+        if (!a || !b || a.length !== b.length)
+            return false
+        var sum = 0
+        for (var i = 0; i < a.length; i++)
+            sum += Math.abs(a[i] - b[i])
+        return sum / a.length < 6
+    }
+
+    Canvas {
+        id: printer
+        width: 16
+        height: 16
+        visible: false
+        renderTarget: Canvas.Image
+        onImageLoaded: root._tryReveal()
+    }
+
     Image {
         id: imgA
         anchors.fill: parent
         fillMode: root.fillMode
         asynchronous: true
         cache: true
+        property var artPrint: null
         layer.enabled: true
         layer.effect: OpacityMask {
             maskSource: Rectangle { width: imgA.width; height: imgA.height; radius: root.radius }
         }
-        onStatusChanged: if (status === Image.Ready && root._pending && !root._frontIsA) root._reveal()
+        onStatusChanged: if (status === Image.Ready) root._tryReveal()
     }
 
     Image {
@@ -90,11 +183,12 @@ Item {
         asynchronous: true
         cache: true
         opacity: 0
+        property var artPrint: null
         layer.enabled: true
         layer.effect: OpacityMask {
             maskSource: Rectangle { width: imgB.width; height: imgB.height; radius: root.radius }
         }
-        onStatusChanged: if (status === Image.Ready && root._pending && root._frontIsA) root._reveal()
+        onStatusChanged: if (status === Image.Ready) root._tryReveal()
     }
 
     ParallelAnimation {
